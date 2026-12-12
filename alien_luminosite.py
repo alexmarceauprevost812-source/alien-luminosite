@@ -18,8 +18,25 @@ from pathlib import Path
 
 from controleur import MODE_FONDU, Controleur, ErreurControleur, couleur_fixe
 
+VERSION = "1.2.0"
 DOSSIER = Path(__file__).resolve().parent
-FICHIER_CONFIG = DOSSIER / "config.json"
+INSTALLE = bool(getattr(sys, "frozen", False))      # vrai dans la version installée (.exe)
+
+
+def dossier_reglages():
+    """Version installée : les réglages vont dans le dossier de l'utilisateur
+    (le dossier du programme n'est pas fait pour ça). Sinon : à côté du script."""
+    if INSTALLE and os.environ.get("APPDATA"):
+        dossier = Path(os.environ["APPDATA"]) / "AlienLuminosite"
+        dossier.mkdir(parents=True, exist_ok=True)
+        return dossier
+    return DOSSIER
+
+
+FICHIER_CONFIG = dossier_reglages() / "config.json"
+
+if sys.stdout is None:                              # .exe sans console : print() ne doit pas planter
+    sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 # (clé, nom affiché)
 SECTIONS = [
@@ -184,14 +201,16 @@ def regler_demarrage(actif):
         if fichier.exists():
             fichier.unlink()
         return True
-    python = Path(sys.executable)
-    sans_console = python.with_name("pythonw.exe")
-    if sans_console.exists():
-        python = sans_console
-    script = Path(__file__).resolve()
+    if INSTALLE:
+        commande = f'"{sys.executable}" --appliquer'
+    else:
+        python = Path(sys.executable)
+        sans_console = python.with_name("pythonw.exe")
+        if sans_console.exists():
+            python = sans_console
+        commande = f'"{python}" "{Path(__file__).resolve()}" --appliquer'
     fichier.write_text(
-        f'@echo off\nstart "" "{python}" "{script}" --appliquer\n', encoding="mbcs"
-        if os.name == "nt" else "utf-8"
+        f'@echo off\nstart "" {commande}\n', encoding="mbcs" if os.name == "nt" else "utf-8"
     )
     return True
 
@@ -267,6 +286,11 @@ def carte_des_lumieres(config):
 
 
 def principal():
+    if "--version" in sys.argv[1:]:
+        import fenetre  # noqa: F401  (vérifie aussi que la fenêtre est bien dans le programme)
+        import tkinter  # noqa: F401
+        print("Alien Luminosité", VERSION)
+        return 0 if fenetre.IMAGE.exists() else 3      # 3 = l'image du boîtier manque
     config = charger_config()
     if "--carte" in sys.argv[1:]:
         return carte_des_lumieres(config)

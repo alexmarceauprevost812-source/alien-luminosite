@@ -7,13 +7,15 @@ Fixe ou animation, la couleur, la vitesse. L'image montre l'effet en direct.
 
 import json
 import math
+import sys
 import threading
 import time
 from pathlib import Path
 
 from controleur import Controleur, ErreurControleur
 
-DOSSIER = Path(__file__).resolve().parent
+# Dans la version installée (.exe), les images sont rangées avec le programme.
+DOSSIER = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 IMAGE = DOSSIER / "boitier.png"
 
 TAILLE = 640                       # l'image fait 640 x 640
@@ -84,7 +86,7 @@ def ouvrir_fenetre(config, app):
     noms = dict(app.SECTIONS)
 
     racine = tk.Tk()
-    racine.title("Alien Luminosité")
+    racine.title("Alien Luminosité " + app.VERSION)
     racine.configure(bg=FOND)
     racine.resizable(False, False)
     try:
