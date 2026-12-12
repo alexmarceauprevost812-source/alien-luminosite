@@ -1,6 +1,7 @@
 """Alien Luminosité — régler les lumières d'un Alienware en 3 sections.
 
-Barre avant, fan, extraterrestre : on choisit une couleur, c'est tout.
+Barre avant, fan, extraterrestre : on clique sur l'image du boîtier,
+on choisit une couleur ou une animation, c'est tout.
 L'app parle directement au contrôleur du boîtier (voir controleur.py) :
 aucun logiciel Dell ni AlienFX n'est requis.
 
@@ -15,7 +16,7 @@ import os
 import sys
 from pathlib import Path
 
-from controleur import Controleur, ErreurControleur, couleur_fixe
+from controleur import MODE_FONDU, Controleur, ErreurControleur, couleur_fixe
 
 DOSSIER = Path(__file__).resolve().parent
 FICHIER_CONFIG = DOSSIER / "config.json"
@@ -33,11 +34,26 @@ SECTIONS = [
 CONFIG_DEFAUT = {
     "luminosite": 100,
     "sections": {
-        "barre": {"lumieres": list(range(0, 61)), "couleur": [255, 0, 0]},
-        "fan": {"lumieres": [66, 67, 68], "couleur": [255, 255, 255]},
-        "logo": {"lumieres": [63, 64, 65], "couleur": [150, 0, 255]},
+        "barre": {"lumieres": list(range(0, 61)), "couleur": [255, 0, 0],
+                  "mode": "fixe", "couleur2": [255, 255, 255], "vitesse": 3, "leds": {}},
+        "fan": {"lumieres": [66, 67, 68], "couleur": [255, 255, 255],
+                "mode": "fixe", "couleur2": [0, 0, 255], "vitesse": 3, "leds": {}},
+        "logo": {"lumieres": [63, 64, 65], "couleur": [150, 0, 255],
+                 "mode": "fixe", "couleur2": [255, 0, 150], "vitesse": 3, "leds": {}},
     },
 }
+
+# Animations. « leds » = couleurs à part pour certaines lumières ({numéro: couleur}).
+MODES = [
+    ("fixe", "Fixe"),
+    ("respiration", "Respiration"),
+    ("fondu", "Fondu entre 2 couleurs"),
+    ("poursuite", "Poursuite (lumière qui court)"),
+]
+# Vitesse 1 (lent) à 5 (rapide) -> durée d'une étape, en millisecondes.
+DUREES = {1: 4000, 2: 3000, 3: 2000, 4: 1200, 5: 700}
+PHASES = 10          # la poursuite : une lumière sur 10 est de la 2e couleur, et ça avance
+TEMPO = 64
 
 PALETTE = [
     ("Rouge", (255, 0, 0)),
@@ -81,21 +97,57 @@ def sauvegarder_config(config):
 
 # ------------------------------------------------------------ lumières
 
+def duree_de(vitesse):
+    return DUREES.get(int(vitesse), DUREES[3])
+
+
+def reglage_de(config, zone, surcharge=None):
+    """Ce que doit faire une zone : (mode, couleur, 2e couleur, vitesse, phase)."""
+    if surcharge and zone in surcharge:
+        return ("fixe", tuple(int(c) for c in surcharge[zone]), NOIR, 3, 0)
+    cle = section_de(config, zone)
+    if not cle:
+        return ("fixe", NOIR, NOIR, 3, 0)
+    section = config["sections"][cle]
+    a_part = section.get("leds", {}).get(str(zone))
+    if a_part is not None:
+        return ("fixe", tuple(int(c) for c in a_part), NOIR, 3, 0)
+    mode = section.get("mode", "fixe")
+    couleur = tuple(int(c) for c in section["couleur"])
+    if mode == "fixe":
+        return ("fixe", couleur, NOIR, 3, 0)
+    vitesse = int(section.get("vitesse", 3))
+    if mode == "respiration":
+        return (mode, couleur, NOIR, vitesse, 0)
+    couleur2 = tuple(int(c) for c in section.get("couleur2", NOIR))
+    phase = section["lumieres"].index(zone) % PHASES if mode == "poursuite" else 0
+    return (mode, couleur, couleur2, vitesse, phase)
+
+
+def actions_de(reglage):
+    mode, couleur, couleur2, vitesse, phase = reglage
+    duree = duree_de(vitesse)
+    if mode == "respiration":
+        return [(MODE_FONDU, duree, TEMPO, couleur), (MODE_FONDU, duree, TEMPO, NOIR)]
+    if mode == "fondu":
+        return [(MODE_FONDU, duree, TEMPO, couleur), (MODE_FONDU, duree, TEMPO, couleur2)]
+    if mode == "poursuite":
+        pas = max(60, duree // PHASES)
+        return [(MODE_FONDU, pas, TEMPO, couleur2 if etape == phase else couleur)
+                for etape in range(PHASES)]
+    return couleur_fixe(couleur)
+
+
 def construire_groupes(config, nombre_zones, surcharge=None):
-    """Regroupe toutes les zones du boîtier par couleur.
+    """Regroupe toutes les zones du boîtier qui font exactement la même chose.
 
     Les zones qui ne sont dans aucune section sont éteintes. `surcharge`
     ({zone: couleur}) sert au mode test pour allumer une zone à part.
     """
-    par_couleur = {}
+    par_reglage = {}
     for zone in range(nombre_zones):
-        if surcharge and zone in surcharge:
-            couleur = surcharge[zone]
-        else:
-            cle = section_de(config, zone)
-            couleur = config["sections"][cle]["couleur"] if cle else NOIR
-        par_couleur.setdefault(tuple(int(c) for c in couleur), []).append(zone)
-    return [(zones, couleur_fixe(couleur)) for couleur, zones in par_couleur.items()]
+        par_reglage.setdefault(reglage_de(config, zone, surcharge), []).append(zone)
+    return [(zones, actions_de(reglage)) for reglage, zones in par_reglage.items()]
 
 
 def appliquer_config(config, surcharge=None, fabrique=Controleur):
@@ -143,248 +195,6 @@ def regler_demarrage(actif):
     )
     return True
 
-
-# ---------------------------------------------------------------- fenêtre
-
-def hexa(couleur):
-    return "#%02x%02x%02x" % tuple(couleur)
-
-
-def texte_lisible(couleur):
-    r, g, b = couleur
-    return "#000000" if (r * 299 + g * 587 + b * 114) / 1000 > 140 else "#ffffff"
-
-
-def ouvrir_fenetre(config):
-    import tkinter as tk
-    from tkinter import colorchooser
-
-    FOND, PANNEAU, ORANGE, TEXTE = "#0d0d0d", "#1a1a1a", "#ff6a00", "#f2f2f2"
-
-    racine = tk.Tk()
-    racine.title("Alien Luminosité")
-    racine.configure(bg=FOND)
-    racine.resizable(False, False)
-
-    etat = tk.StringVar(value="Prêt.")
-    memoire = {"zones": 70, "journal": [], "erreur": ""}
-
-    def envoyer(message_ok, surcharge=None):
-        etat.set("Envoi aux lumières…")
-        racine.update_idletasks()
-        try:
-            memoire["zones"], memoire["journal"] = appliquer_config(config, surcharge)
-        except (ErreurControleur, OSError) as erreur:
-            memoire["erreur"] = str(erreur)
-            etat.set("Erreur : " + str(erreur))
-            return False
-        memoire["erreur"] = ""
-        etat.set(message_ok)
-        return True
-
-    tk.Label(racine, text="ALIEN LUMINOSITÉ", bg=FOND, fg=ORANGE,
-             font=("Segoe UI", 18, "bold")).pack(padx=20, pady=(16, 4))
-    tk.Label(racine, text="Clique sur une couleur. C'est tout.", bg=FOND, fg=TEXTE,
-             font=("Segoe UI", 10)).pack(pady=(0, 10))
-
-    apercus = {}
-    compteurs = {}
-
-    def rafraichir():
-        for cle, _ in SECTIONS:
-            section = config["sections"][cle]
-            apercus[cle].configure(bg=hexa(section["couleur"]))
-            compteurs[cle].configure(text=f"{len(section['lumieres'])} lumière(s)")
-
-    def choisir(cle, couleur):
-        config["sections"][cle]["couleur"] = [int(c) for c in couleur]
-        sauvegarder_config(config)
-        rafraichir()
-        if not config["sections"][cle]["lumieres"]:
-            etat.set("Aucune lumière dans cette section. Passe par le mode test.")
-            return
-        envoyer(f"{dict(SECTIONS)[cle]} : couleur appliquée.")
-
-    def autre_couleur(cle):
-        resultat = colorchooser.askcolor(
-            color=hexa(config["sections"][cle]["couleur"]), parent=racine
-        )
-        if resultat and resultat[0]:
-            choisir(cle, resultat[0])
-
-    for cle, nom in SECTIONS:
-        cadre = tk.Frame(racine, bg=PANNEAU, highlightbackground=ORANGE, highlightthickness=1)
-        cadre.pack(fill="x", padx=16, pady=6)
-        entete = tk.Frame(cadre, bg=PANNEAU)
-        entete.pack(fill="x", padx=10, pady=(8, 4))
-        apercus[cle] = tk.Label(entete, width=3, bg="#000000", relief="solid", bd=1)
-        apercus[cle].pack(side="left")
-        tk.Label(entete, text=nom, bg=PANNEAU, fg=TEXTE,
-                 font=("Segoe UI", 13, "bold")).pack(side="left", padx=8)
-        compteurs[cle] = tk.Label(entete, bg=PANNEAU, fg="#888888", font=("Segoe UI", 9))
-        compteurs[cle].pack(side="right")
-        boutons = tk.Frame(cadre, bg=PANNEAU)
-        boutons.pack(padx=10, pady=(0, 10))
-        for etiquette, couleur in PALETTE:
-            tk.Button(
-                boutons, text=etiquette, width=7, bg=hexa(couleur), fg=texte_lisible(couleur),
-                activebackground=hexa(couleur), relief="flat", cursor="hand2",
-                command=lambda c=cle, v=couleur: choisir(c, v),
-            ).pack(side="left", padx=2)
-        tk.Button(
-            boutons, text="Autre…", width=7, bg=FOND, fg=TEXTE, relief="flat", cursor="hand2",
-            command=lambda c=cle: autre_couleur(c),
-        ).pack(side="left", padx=2)
-
-    # ---- mode test : trouver quel numéro allume quoi
-
-    def mode_test():
-        fenetre = tk.Toplevel(racine)
-        fenetre.title("Mode test")
-        fenetre.configure(bg=FOND)
-        fenetre.resizable(False, False)
-        fenetre.transient(racine)
-
-        numero = tk.IntVar(value=0)
-        info = tk.StringVar()
-
-        def lire_numero():
-            try:
-                valeur = numero.get()
-            except tk.TclError:
-                valeur = 0
-            valeur = max(0, min(memoire["zones"] - 1, valeur))
-            numero.set(valeur)
-            return valeur
-
-        def allumer():
-            lumiere = lire_numero()
-            # Tout le reste est éteint : on voit sans doute possible ce que cette lumière éclaire.
-            seule = {zone: NOIR for zone in range(max(memoire["zones"], 256))}
-            seule[lumiere] = COULEUR_TEST
-            reussi = envoyer(f"Mode test : lumière {lumiere} allumée seule.", seule)
-            cle = section_de(config, lumiere)
-            actuel = dict(SECTIONS)[cle] if cle else "aucune section"
-            info.set(f"Lumière {lumiere} sur {memoire['zones'] - 1} — rangée dans : {actuel}"
-                     if reussi else etat.get())
-
-        def bouger(pas):
-            numero.set(lire_numero() + pas)
-            allumer()
-
-        def ranger(cle):
-            lumiere = lire_numero()
-            for autre, _ in SECTIONS:
-                lumieres = config["sections"][autre]["lumieres"]
-                if lumiere in lumieres:
-                    lumieres.remove(lumiere)
-            if cle:
-                section = config["sections"][cle]
-                section["lumieres"] = sorted(section["lumieres"] + [lumiere])
-            sauvegarder_config(config)
-            rafraichir()
-            bouger(1)
-
-        def fermer():
-            fenetre.destroy()
-            appliquer()
-
-        tk.Label(
-            fenetre, bg=FOND, fg=TEXTE, justify="left", font=("Segoe UI", 10),
-            text="Tout le boîtier s'éteint, sauf la lumière choisie, qui s'allume en VERT.\n"
-                 "Regarde ce qui s'allume, puis clique sur la bonne section.\n"
-                 "Si rien ne s'allume, clique « Rien / suivante ».\n"
-                 "Chaque changement prend 2 ou 3 secondes.",
-        ).pack(padx=16, pady=(14, 8))
-
-        ligne = tk.Frame(fenetre, bg=FOND)
-        ligne.pack(pady=4)
-        tk.Button(ligne, text="◀", width=4, command=lambda: bouger(-1)).pack(side="left", padx=4)
-        saisie = tk.Spinbox(ligne, from_=0, to=255, width=5, textvariable=numero,
-                            font=("Segoe UI", 14), justify="center", command=allumer)
-        saisie.pack(side="left", padx=4)
-        saisie.bind("<Return>", lambda _evenement: allumer())
-        tk.Button(ligne, text="▶", width=4, command=lambda: bouger(1)).pack(side="left", padx=4)
-
-        tk.Label(fenetre, textvariable=info, bg=FOND, fg=ORANGE, wraplength=520,
-                 font=("Segoe UI", 10, "bold")).pack(pady=6)
-
-        rangement = tk.Frame(fenetre, bg=FOND)
-        rangement.pack(padx=16, pady=4)
-        for cle, nom in SECTIONS:
-            tk.Button(rangement, text="C'est : " + nom, bg=ORANGE, fg="#000000", relief="flat",
-                      command=lambda c=cle: ranger(c)).pack(side="left", padx=3)
-        tk.Button(rangement, text="Rien / suivante", relief="flat",
-                  command=lambda: ranger(None)).pack(side="left", padx=3)
-
-        tk.Button(fenetre, text="Terminé", width=14, command=fermer).pack(pady=(10, 14))
-        fenetre.protocol("WM_DELETE_WINDOW", fermer)
-        allumer()
-
-    def appliquer():
-        envoyer("Toutes les couleurs sont appliquées.")
-
-    def diagnostic():
-        lignes = []
-        try:
-            with Controleur() as controleur:
-                lignes.append("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
-                lignes.append(f"Rapports HID : sortie {controleur.transport.taille_sortie} octets, "
-                              f"entrée {controleur.transport.taille_entree} octets")
-                lignes.append(f"Micrologiciel : {controleur.micrologiciel()}")
-                lignes.append(f"Nombre de zones : {controleur.nombre_zones()}")
-                echanges = list(controleur.journal)
-        except (ErreurControleur, OSError) as erreur:
-            lignes.append(f"ERREUR : {erreur}")
-            echanges = []
-        if memoire["erreur"]:
-            lignes.append(f"Dernière erreur d'envoi : {memoire['erreur']}")
-        lignes.append("")
-        lignes.append("Échanges du diagnostic (envoyé -> reçu) :")
-        lignes += [f"  {envoye}\n    -> {recu or '(rien)'}" for envoye, recu in echanges]
-        lignes.append("")
-        lignes.append("Derniers échanges d'un envoi de couleurs :")
-        lignes += [f"  {envoye}\n    -> {recu or '(rien)'}" for envoye, recu in memoire["journal"]]
-        fenetre = tk.Toplevel(racine)
-        fenetre.title("Diagnostic")
-        zone = tk.Text(fenetre, width=100, height=32)
-        zone.pack(fill="both", expand=True)
-        zone.insert("1.0", "\n".join(lignes))
-
-    bas = tk.Frame(racine, bg=FOND)
-    bas.pack(pady=(8, 4))
-    tk.Button(bas, text="Tout réappliquer", bg=ORANGE, fg="#000000", relief="flat",
-              command=appliquer).pack(side="left", padx=4)
-    tk.Button(bas, text="Mode test (trouver les lumières)", relief="flat",
-              command=mode_test).pack(side="left", padx=4)
-    tk.Button(bas, text="Diagnostic", relief="flat", command=diagnostic).pack(side="left", padx=4)
-
-    fichier = fichier_demarrage()
-    au_demarrage = tk.BooleanVar(value=bool(fichier and fichier.exists()))
-
-    def basculer_demarrage():
-        try:
-            reussi = regler_demarrage(au_demarrage.get())
-        except OSError as erreur:
-            reussi = False
-            etat.set(f"Erreur : {erreur}")
-        if reussi:
-            etat.set("Démarrage avec Windows : " + ("activé." if au_demarrage.get() else "désactivé."))
-        else:
-            au_demarrage.set(False)
-
-    tk.Checkbutton(
-        racine, text="Remettre mes couleurs au démarrage de Windows", variable=au_demarrage,
-        command=basculer_demarrage, bg=FOND, fg=TEXTE, selectcolor=PANNEAU,
-        activebackground=FOND, activeforeground=TEXTE,
-        state="normal" if fichier else "disabled",
-    ).pack(pady=(4, 2))
-
-    tk.Label(racine, textvariable=etat, bg=FOND, fg="#aaaaaa", font=("Segoe UI", 9),
-             wraplength=640).pack(pady=(4, 12))
-
-    rafraichir()
-    racine.mainloop()
 
 
 def diagnostic_console():
@@ -469,7 +279,8 @@ def principal():
             print(f"Erreur : {erreur}")
             return 1
         return 0
-    ouvrir_fenetre(config)
+    from fenetre import ouvrir_fenetre
+    ouvrir_fenetre(config, sys.modules[__name__])
     return 0
 
 

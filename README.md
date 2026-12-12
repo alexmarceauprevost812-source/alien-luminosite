@@ -16,6 +16,15 @@ Seulement **Python 3**. Aucune bibliothèque à installer, aucun logiciel Dell o
 AlienFX requis : l'app parle directement au contrôleur de lumières du boîtier
 (AW-ELC, USB `187c:0550`).
 
+## La fenêtre (version 1.2)
+
+- L'image du boîtier est au centre. **Clique sur le fan, la barre ou l'emblème** pour le choisir.
+- Sur la barre, **glisse la souris** pour choisir seulement quelques lumières.
+- À droite : **Fixe ou animation** (respiration, fondu entre 2 couleurs, poursuite), la couleur, la vitesse.
+- L'image montre l'effet en direct.
+
+L'image du boîtier (`boitier.png`) a été créée avec l'outil 3-2-1 action.
+
 ## Utilisation
 
 1. Ferme **AlienFX Control** et **Alienware Command Center** s'ils sont ouverts (sinon ils se battent pour les lumières).
