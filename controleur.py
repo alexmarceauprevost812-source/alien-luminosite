@@ -50,6 +50,8 @@ class TransportWindows:
         self.taille_entree = 0
         self.collections = []      # ce que Windows expose, pour le diagnostic
         self.methode = None        # façon d'envoyer qui a fonctionné
+        self.lecture = None        # façon de lire la réponse qui a fonctionné
+        self.echecs = []           # essais ratés, pour le diagnostic
 
         class GUID(ctypes.Structure):
             _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD),
@@ -59,12 +61,18 @@ class TransportWindows:
             _fields_ = [("cbSize", wintypes.DWORD), ("guid", GUID),
                         ("flags", wintypes.DWORD), ("reserve", ctypes.c_void_p)]
 
+        class Chevauchement(ctypes.Structure):   # OVERLAPPED
+            _fields_ = [("interne", ctypes.c_void_p), ("interne_haut", ctypes.c_void_p),
+                        ("position", wintypes.DWORD), ("position_haut", wintypes.DWORD),
+                        ("evenement", ctypes.c_void_p)]
+
         class Capacites(ctypes.Structure):
             _fields_ = [("usage", wintypes.USHORT), ("page", wintypes.USHORT),
                         ("entree", wintypes.USHORT), ("sortie", wintypes.USHORT),
                         ("fonction", wintypes.USHORT), ("reste", wintypes.USHORT * 27)]
 
         self.GUID, self.DonneesInterface, self.Capacites = GUID, DonneesInterface, Capacites
+        self.Chevauchement = Chevauchement
 
         vp, dw, bo = ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL
         s, h, k = self.setupapi, self.hid, self.kernel32
@@ -93,8 +101,19 @@ class TransportWindows:
         h.HidD_GetInputReport.restype = ctypes.c_ubyte
         h.HidD_SetFeature.argtypes = [vp, vp, ctypes.c_ulong]
         h.HidD_SetFeature.restype = ctypes.c_ubyte
-        k.WriteFile.argtypes = [vp, vp, dw, ctypes.POINTER(dw), vp]
-        k.WriteFile.restype = bo
+        for fonction in (k.WriteFile, k.ReadFile):
+            fonction.argtypes = [vp, vp, dw, ctypes.POINTER(dw), ctypes.POINTER(Chevauchement)]
+            fonction.restype = bo
+        k.CreateEventW.argtypes = [vp, bo, bo, vp]
+        k.CreateEventW.restype = vp
+        k.ResetEvent.argtypes = [vp]
+        k.WaitForSingleObject.argtypes = [vp, dw]
+        k.WaitForSingleObject.restype = dw
+        k.CancelIo.argtypes = [vp]
+        k.GetOverlappedResult.argtypes = [
+            vp, ctypes.POINTER(Chevauchement), ctypes.POINTER(dw), bo]
+        k.GetOverlappedResult.restype = bo
+        self.evenement = k.CreateEventW(None, True, False, None)
 
         self._ouvrir()
 
@@ -143,7 +162,7 @@ class TransportWindows:
         invalide = ctypes.c_void_p(-1).value
         for chemin in chemins:
             poignee = self.kernel32.CreateFileW(
-                chemin, 0xC0000000, 0x3, None, 3, 0, None)
+                chemin, 0xC0000000, 0x3, None, 3, 0x40000000, None)
             if not poignee or poignee == invalide:
                 continue
             donnees = ctypes.c_void_p()
@@ -167,17 +186,47 @@ class TransportWindows:
             "Contrôleur trouvé, mais impossible de l'ouvrir. "
             "Ferme AlienFX Control et Alienware Command Center, puis réessaie.")
 
+    def _fichier(self, fonction, tampon, taille, attente_ms):
+        """WriteFile ou ReadFile avec un délai maximum, pour ne jamais rester figé."""
+        ctypes = self.ctypes
+        chevauchement = self.Chevauchement()
+        chevauchement.evenement = self.evenement
+        self.kernel32.ResetEvent(self.evenement)
+        transferes = ctypes.c_ulong(0)
+        ctypes.set_last_error(0)
+        if fonction(self.poignee, tampon, taille, ctypes.byref(transferes),
+                    ctypes.byref(chevauchement)):
+            return True, 0
+        code = ctypes.get_last_error()
+        if code != 997:                      # 997 = opération en cours
+            return False, code
+        if self.kernel32.WaitForSingleObject(self.evenement, attente_ms) != 0:
+            self.kernel32.CancelIo(self.poignee)
+            self.kernel32.GetOverlappedResult(
+                self.poignee, ctypes.byref(chevauchement), ctypes.byref(transferes), True)
+            return False, 1460               # délai dépassé
+        if not self.kernel32.GetOverlappedResult(
+                self.poignee, ctypes.byref(chevauchement), ctypes.byref(transferes), False):
+            return False, ctypes.get_last_error()
+        return True, 0
+
     def _ecrire(self, methode, tampon):
         ctypes = self.ctypes
         ctypes.set_last_error(0)
+        if methode == "ecriture":
+            return self._fichier(self.kernel32.WriteFile, tampon, self.taille_sortie, 2000)
         if methode == "rapport":
             reussi = self.hid.HidD_SetOutputReport(self.poignee, tampon, self.taille_sortie)
-        elif methode == "ecriture":
-            ecrits = ctypes.c_ulong(0)
-            reussi = self.kernel32.WriteFile(
-                self.poignee, tampon, self.taille_sortie, ctypes.byref(ecrits), None)
         else:
             reussi = self.hid.HidD_SetFeature(self.poignee, tampon, self.taille_sortie)
+        return bool(reussi), ctypes.get_last_error()
+
+    def _lire(self, methode, tampon):
+        ctypes = self.ctypes
+        ctypes.set_last_error(0)
+        if methode == "lecture":
+            return self._fichier(self.kernel32.ReadFile, tampon, self.taille_entree, 500)
+        reussi = self.hid.HidD_GetInputReport(self.poignee, tampon, self.taille_entree)
         return bool(reussi), ctypes.get_last_error()
 
     def echanger(self, charge, delai):
@@ -195,18 +244,27 @@ class TransportWindows:
                 self.methode = methode
                 break
             echecs.append("%s : erreur Windows %d" % (methode, code))
-        else:
+        self.echecs += ["envoi " + echec for echec in echecs]
+        if not self.methode or len(echecs) == len(methodes):
             raise ErreurControleur("Envoi refusé par le contrôleur (%s)." % " ; ".join(echecs))
         time.sleep(delai)
-        entree = ctypes.create_string_buffer(self.taille_entree)
-        if not self.hid.HidD_GetInputReport(self.poignee, entree, self.taille_entree):
-            return b""
-        return entree.raw[self.taille_entree - TAILLE:]
+        for methode in ([self.lecture] if self.lecture else ["rapport", "lecture"]):
+            entree = ctypes.create_string_buffer(self.taille_entree)
+            reussi, code = self._lire(methode, entree)
+            if reussi:
+                self.lecture = methode
+                return entree.raw[self.taille_entree - TAILLE:]
+            self.echecs.append("lecture %s : erreur Windows %d" % (methode, code))
+        del self.echecs[:-20]
+        return b""
 
     def fermer(self):
         if self.poignee:
             self.kernel32.CloseHandle(self.poignee)
             self.poignee = None
+        if self.evenement:
+            self.kernel32.CloseHandle(self.evenement)
+            self.evenement = None
 
 
 class Controleur:

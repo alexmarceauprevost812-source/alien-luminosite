@@ -384,20 +384,31 @@ def ouvrir_fenetre(config):
 
 def diagnostic_console():
     """Vérifie que le boîtier est reconnu et affiche les échanges."""
+    def dire(texte):
+        print(texte, flush=True)
+
     try:
         with Controleur() as controleur:
-            print("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
-            print(f"Rapports HID : sortie {controleur.transport.taille_sortie} octets, "
-                  f"entrée {controleur.transport.taille_entree} octets")
-            for collection in controleur.transport.collections:
-                print("  collection " + collection)
-            print(f"Micrologiciel : {controleur.micrologiciel()}")
-            print(f"Nombre de zones : {controleur.nombre_zones()}")
-            print(f"Façon d'envoyer qui fonctionne : {controleur.transport.methode}")
+            transport = controleur.transport
+            dire("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
+            for collection in transport.collections:
+                dire("  collection " + collection)
+            dire(f"Micrologiciel : {controleur.micrologiciel()}")
+            dire(f"Nombre de zones : {controleur.nombre_zones()}")
+            dire(f"Façon d'envoyer qui fonctionne : {transport.methode}")
+            dire(f"Façon de lire qui fonctionne : {transport.lecture}")
+            for echec in transport.echecs:
+                dire("  essai raté — " + echec)
             for envoye, recu in controleur.journal:
-                print(f"  {envoye}\n    -> {recu or '(rien)'}")
+                dire(f"  {envoye}\n    -> {recu or '(rien)'}")
+            if "--test" in sys.argv[1:]:
+                dire("Test : tout le boîtier en BLEU pendant quelques secondes…")
+                controleur.appliquer([(range(controleur.nombre_zones()), couleur_fixe((0, 0, 255)))])
+                for envoye, recu in controleur.journal[-8:]:
+                    dire(f"  {envoye}\n    -> {recu or '(rien)'}")
+                dire("Test envoyé. Le boîtier est-il bleu ?")
     except (ErreurControleur, OSError) as erreur:
-        print(f"ERREUR : {erreur}")
+        dire(f"ERREUR : {erreur}")
         return 1
     return 0
 
