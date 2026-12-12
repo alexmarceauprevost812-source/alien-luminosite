@@ -1,0 +1,264 @@
+"""Parle directement au contrôleur de lumières Alienware AW-ELC (USB 187c:0550).
+
+Aucun logiciel Dell ni AlienFX requis : on envoie des rapports HID de 33 octets
+au boîtier, avec les outils fournis par Windows (hid.dll, setupapi.dll).
+
+Le protocole est celui décrit publiquement par les projets OpenRGB,
+AlienFX-SDK et alien-lights (merci à eux). On n'utilise que l'emplacement
+d'animation « volatile » (0xFFFF) : rien n'est écrit dans la mémoire du boîtier.
+"""
+
+import time
+
+ID_VENDEUR = 0x187C
+ID_PRODUIT = 0x0550
+TAILLE = 33                      # taille d'un rapport, selon le protocole
+ZONES_PAR_PAQUET = TAILLE - 5
+ZONES_PAR_DEFAUT = 70            # Aurora ACT1250
+
+CMD_RAPPORT = 0x20
+CMD_ANIMATION = 0x21
+CMD_ZONES = 0x23
+CMD_ACTION = 0x24
+CMD_LUMINOSITE = 0x26
+ANIM_NOUVELLE = 0x0001
+ANIM_JOUER = 0x0003
+EMPLACEMENT_VOLATILE = 0xFFFF
+
+MODE_COULEUR = 0x00
+MODE_PULSE = 0x01
+MODE_FONDU = 0x02
+
+
+class ErreurControleur(RuntimeError):
+    pass
+
+
+class TransportWindows:
+    """Ouvre le contrôleur comme périphérique HID et échange des rapports."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes = ctypes
+        self.hid = ctypes.WinDLL("hid", use_last_error=True)
+        self.setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.poignee = None
+        self.taille_sortie = 0
+        self.taille_entree = 0
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD),
+                        ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+
+        class DonneesInterface(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("guid", GUID),
+                        ("flags", wintypes.DWORD), ("reserve", ctypes.c_void_p)]
+
+        class Capacites(ctypes.Structure):
+            _fields_ = [("usage", wintypes.USHORT), ("page", wintypes.USHORT),
+                        ("entree", wintypes.USHORT), ("sortie", wintypes.USHORT),
+                        ("fonction", wintypes.USHORT), ("reste", wintypes.USHORT * 27)]
+
+        self.GUID, self.DonneesInterface, self.Capacites = GUID, DonneesInterface, Capacites
+
+        vp, dw, bo = ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL
+        s, h, k = self.setupapi, self.hid, self.kernel32
+        h.HidD_GetHidGuid.argtypes = [ctypes.POINTER(GUID)]
+        h.HidD_GetHidGuid.restype = None
+        s.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(GUID), vp, vp, dw]
+        s.SetupDiGetClassDevsW.restype = vp
+        s.SetupDiEnumDeviceInterfaces.argtypes = [
+            vp, vp, ctypes.POINTER(GUID), dw, ctypes.POINTER(DonneesInterface)]
+        s.SetupDiEnumDeviceInterfaces.restype = bo
+        s.SetupDiGetDeviceInterfaceDetailW.argtypes = [
+            vp, ctypes.POINTER(DonneesInterface), vp, dw, ctypes.POINTER(dw), vp]
+        s.SetupDiGetDeviceInterfaceDetailW.restype = bo
+        s.SetupDiDestroyDeviceInfoList.argtypes = [vp]
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, dw, dw, vp, dw, dw, vp]
+        k.CreateFileW.restype = vp
+        k.CloseHandle.argtypes = [vp]
+        h.HidD_GetPreparsedData.argtypes = [vp, ctypes.POINTER(vp)]
+        h.HidD_GetPreparsedData.restype = ctypes.c_ubyte
+        h.HidD_FreePreparsedData.argtypes = [vp]
+        h.HidP_GetCaps.argtypes = [vp, ctypes.POINTER(Capacites)]
+        h.HidP_GetCaps.restype = ctypes.c_long
+        h.HidD_SetOutputReport.argtypes = [vp, vp, ctypes.c_ulong]
+        h.HidD_SetOutputReport.restype = ctypes.c_ubyte
+        h.HidD_GetInputReport.argtypes = [vp, vp, ctypes.c_ulong]
+        h.HidD_GetInputReport.restype = ctypes.c_ubyte
+
+        self._ouvrir()
+
+    def _chemins(self):
+        ctypes = self.ctypes
+        guid = self.GUID()
+        self.hid.HidD_GetHidGuid(ctypes.byref(guid))
+        liste = self.setupapi.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, 0x12)
+        if not liste or liste == ctypes.c_void_p(-1).value:
+            return []
+        chemins = []
+        motif = "vid_%04x&pid_%04x" % (ID_VENDEUR, ID_PRODUIT)
+        index = 0
+        try:
+            while True:
+                interface = self.DonneesInterface()
+                interface.cbSize = ctypes.sizeof(self.DonneesInterface)
+                if not self.setupapi.SetupDiEnumDeviceInterfaces(
+                        liste, None, ctypes.byref(guid), index, ctypes.byref(interface)):
+                    break
+                index += 1
+                besoin = ctypes.c_ulong(0)
+                self.setupapi.SetupDiGetDeviceInterfaceDetailW(
+                    liste, ctypes.byref(interface), None, 0, ctypes.byref(besoin), None)
+                if besoin.value < 8:
+                    continue
+                tampon = ctypes.create_string_buffer(besoin.value)
+                ctypes.cast(tampon, ctypes.POINTER(ctypes.c_ulong))[0] = (
+                    8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6)
+                if not self.setupapi.SetupDiGetDeviceInterfaceDetailW(
+                        liste, ctypes.byref(interface), tampon, besoin, None, None):
+                    continue
+                chemin = ctypes.wstring_at(ctypes.addressof(tampon) + 4)
+                if motif in chemin.lower():
+                    chemins.append(chemin)
+        finally:
+            self.setupapi.SetupDiDestroyDeviceInfoList(liste)
+        return chemins
+
+    def _ouvrir(self):
+        ctypes = self.ctypes
+        chemins = self._chemins()
+        if not chemins:
+            raise ErreurControleur(
+                "Contrôleur Alienware AW-ELC introuvable (USB 187c:0550).")
+        invalide = ctypes.c_void_p(-1).value
+        for chemin in chemins:
+            poignee = self.kernel32.CreateFileW(
+                chemin, 0xC0000000, 0x3, None, 3, 0, None)
+            if not poignee or poignee == invalide:
+                continue
+            donnees = ctypes.c_void_p()
+            capacites = self.Capacites()
+            if self.hid.HidD_GetPreparsedData(poignee, ctypes.byref(donnees)):
+                self.hid.HidP_GetCaps(donnees, ctypes.byref(capacites))
+                self.hid.HidD_FreePreparsedData(donnees)
+            if capacites.sortie >= TAILLE and capacites.entree >= TAILLE:
+                self.poignee = poignee
+                self.taille_sortie = capacites.sortie
+                self.taille_entree = capacites.entree
+                return
+            self.kernel32.CloseHandle(poignee)
+        raise ErreurControleur(
+            "Contrôleur trouvé, mais impossible de l'ouvrir. "
+            "Ferme AlienFX Control et Alienware Command Center, puis réessaie.")
+
+    def echanger(self, charge, delai):
+        ctypes = self.ctypes
+        # Sans identifiant de rapport, Windows veut un octet 0 devant les 33 octets.
+        sortie = ctypes.create_string_buffer(self.taille_sortie)
+        decalage = self.taille_sortie - TAILLE
+        ctypes.memmove(ctypes.addressof(sortie) + decalage, bytes(charge), len(charge))
+        if not self.hid.HidD_SetOutputReport(self.poignee, sortie, self.taille_sortie):
+            raise ErreurControleur(
+                "Envoi refusé par le contrôleur (erreur Windows %d)." % ctypes.get_last_error())
+        time.sleep(delai)
+        entree = ctypes.create_string_buffer(self.taille_entree)
+        if not self.hid.HidD_GetInputReport(self.poignee, entree, self.taille_entree):
+            return b""
+        return entree.raw[self.taille_entree - TAILLE:]
+
+    def fermer(self):
+        if self.poignee:
+            self.kernel32.CloseHandle(self.poignee)
+            self.poignee = None
+
+
+class Controleur:
+    """Commandes de haut niveau. `transport` doit offrir echanger() et fermer()."""
+
+    def __init__(self, transport=None):
+        self.transport = transport or TransportWindows()
+        self.journal = []          # derniers échanges, pour le diagnostic
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.fermer()
+
+    def fermer(self):
+        self.transport.fermer()
+
+    def _envoyer(self, charge, delai=0.07):
+        charge = bytes(charge)
+        if not 1 <= len(charge) <= TAILLE:
+            raise ErreurControleur("Rapport de taille invalide.")
+        reponse = self.transport.echanger(charge, delai)
+        self.journal.append((charge.hex(), reponse.hex()))
+        del self.journal[:-40]
+        return reponse
+
+    def _rapport(self, sous_commande):
+        reponse = self._envoyer((0x03, CMD_RAPPORT, sous_commande))
+        debut = reponse.find(bytes((0x03, CMD_RAPPORT, sous_commande)))
+        return reponse[debut:] if debut >= 0 else b""
+
+    def nombre_zones(self):
+        reponse = self._rapport(0x02)
+        if len(reponse) >= 6 and 1 <= reponse[5] <= 255:
+            return reponse[5]
+        return ZONES_PAR_DEFAUT
+
+    def micrologiciel(self):
+        reponse = self._rapport(0x00)
+        if len(reponse) >= 6:
+            return "%d.%d.%d" % (reponse[3], reponse[4], reponse[5])
+        return "inconnu"
+
+    def _animation(self, sous_commande):
+        self._envoyer(
+            (0x03, CMD_ANIMATION, sous_commande >> 8, sous_commande & 0xFF,
+             EMPLACEMENT_VOLATILE >> 8, EMPLACEMENT_VOLATILE & 0xFF, 0, 0),
+            delai=1.0 if sous_commande == ANIM_JOUER else 0.07,
+        )
+
+    def _choisir_zones(self, zones):
+        self._envoyer(bytes((0x03, CMD_ZONES, 0x01, 0, len(zones))) + bytes(zones))
+
+    def _ajouter_actions(self, actions):
+        """actions : liste de (mode, durée, tempo, (r, g, b)), 3 par paquet."""
+        for debut in range(0, len(actions), 3):
+            charge = bytearray((0x03, CMD_ACTION))
+            for mode, duree, tempo, (r, g, b) in actions[debut:debut + 3]:
+                charge += bytes((mode, duree >> 8, duree & 0xFF,
+                                 tempo >> 8, tempo & 0xFF, r, g, b))
+            self._envoyer(charge)
+
+    def regler_luminosite(self, pourcent, zones):
+        attenuation = 100 - max(0, min(100, int(pourcent)))
+        zones = list(zones)
+        for debut in range(0, len(zones), ZONES_PAR_PAQUET):
+            paquet = zones[debut:debut + ZONES_PAR_PAQUET]
+            self._envoyer(bytes((0x03, CMD_LUMINOSITE, attenuation, 0, len(paquet)))
+                          + bytes(paquet))
+
+    def appliquer(self, groupes, luminosite=100):
+        """groupes : liste de (zones, actions). Toutes les zones du boîtier
+        doivent y figurer : une animation remplace tout ce qui jouait avant."""
+        toutes = []
+        self._animation(ANIM_NOUVELLE)
+        for zones, actions in groupes:
+            zones = sorted(set(zones))
+            toutes += zones
+            for debut in range(0, len(zones), ZONES_PAR_PAQUET):
+                self._choisir_zones(zones[debut:debut + ZONES_PAR_PAQUET])
+                self._ajouter_actions(actions)
+        self._animation(ANIM_JOUER)
+        self.regler_luminosite(luminosite, toutes)
+
+
+def couleur_fixe(couleur):
+    return [(MODE_COULEUR, 1, 2, tuple(int(c) for c in couleur))]

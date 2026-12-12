@@ -12,16 +12,13 @@ Testé sur un Alienware Aurora ACT1250 (Windows 11).
 
 ## Ce qu'il faut
 
-1. **Python 3** (aucune bibliothèque à installer).
-2. **AlienFX Tools**, qui fournit `alienfx-cli.exe` :
-
-   ```powershell
-   winget install --id T-Troll.AlienFXTools
-   ```
+Seulement **Python 3**. Aucune bibliothèque à installer, aucun logiciel Dell ou
+AlienFX requis : l'app parle directement au contrôleur de lumières du boîtier
+(AW-ELC, USB `187c:0550`).
 
 ## Utilisation
 
-1. Ferme **AlienFX Control** s'il est ouvert (sinon les deux se battent pour les lumières).
+1. Ferme **AlienFX Control** et **Alienware Command Center** s'ils sont ouverts (sinon ils se battent pour les lumières).
 2. Double-clique sur **`lancer.bat`** (ou lance `python alien_luminosite.py`).
 3. Clique sur une couleur dans chaque section.
 
@@ -46,7 +43,8 @@ python alien_luminosite.py --appliquer
 
 ## Crédits
 
-Les lumières sont pilotées par `alienfx-cli` du projet
-[AlienFX Tools](https://github.com/T-Troll/alienfx-tools) de T-Troll.
+Le protocole du contrôleur AW-ELC a été documenté par les projets
+[OpenRGB](https://openrgb.org), [AlienFX Tools](https://github.com/T-Troll/alienfx-tools)
+et [alien-lights](https://github.com/JakeLaney/alien-lights). Merci à eux.
 
 Produit du Québec ⚜️

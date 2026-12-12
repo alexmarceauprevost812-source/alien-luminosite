@@ -1,7 +1,8 @@
 """Alien Luminosité — régler les lumières d'un Alienware en 3 sections.
 
 Barre avant, fan, extraterrestre : on choisit une couleur, c'est tout.
-L'app pilote les lumières avec alienfx-cli.exe (fourni par AlienFX Tools).
+L'app parle directement au contrôleur du boîtier (voir controleur.py) :
+aucun logiciel Dell ni AlienFX n'est requis.
 
 Usage :
     python alien_luminosite.py              ouvre la fenêtre
@@ -10,13 +11,13 @@ Usage :
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
+from controleur import Controleur, ErreurControleur, couleur_fixe
+
 DOSSIER = Path(__file__).resolve().parent
 FICHIER_CONFIG = DOSSIER / "config.json"
-NOM_CLI = "alienfx-cli.exe"
 
 # (clé, nom affiché)
 SECTIONS = [
@@ -27,12 +28,11 @@ SECTIONS = [
 
 # Numéros trouvés sur un Aurora ACT1250. Le mode test sert à les corriger.
 CONFIG_DEFAUT = {
-    "cli": "",
-    "appareil": 0,
+    "luminosite": 100,
     "sections": {
-        "barre": {"lumieres": list(range(13, 61)), "couleur": [255, 0, 0], "power": False},
-        "fan": {"lumieres": [65, 66, 67, 68], "couleur": [255, 255, 255], "power": False},
-        "logo": {"lumieres": [], "couleur": [150, 0, 255], "power": False},
+        "barre": {"lumieres": list(range(13, 61)), "couleur": [255, 0, 0]},
+        "fan": {"lumieres": [65, 66, 67, 68], "couleur": [255, 255, 255]},
+        "logo": {"lumieres": [], "couleur": [150, 0, 255]},
     },
 }
 
@@ -62,8 +62,7 @@ def charger_config():
             lue = json.loads(FICHIER_CONFIG.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return config
-        config["cli"] = lue.get("cli", "")
-        config["appareil"] = int(lue.get("appareil", 0))
+        config["luminosite"] = int(lue.get("luminosite", 100))
         for cle, _ in SECTIONS:
             section = lue.get("sections", {}).get(cle)
             if isinstance(section, dict):
@@ -77,61 +76,32 @@ def sauvegarder_config(config):
     )
 
 
-# ------------------------------------------------------------ alienfx-cli
+# ------------------------------------------------------------ lumières
 
-def trouver_cli(config):
-    """Retourne le chemin d'alienfx-cli.exe, ou None s'il est introuvable."""
-    candidats = [config.get("cli", "")]
-    for variable in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"):
-        base = os.environ.get(variable)
-        if base:
-            candidats.append(os.path.join(base, "AlienFX Tools", NOM_CLI))
-    candidats.append(str(DOSSIER / NOM_CLI))
-    for chemin in candidats:
-        if chemin and os.path.isfile(chemin):
-            return chemin
-    return None
+def construire_groupes(config, nombre_zones, surcharge=None):
+    """Regroupe toutes les zones du boîtier par couleur.
 
-
-def lancer_cli(cli, arguments):
-    """Lance alienfx-cli. Retourne (réussi, texte affiché par l'outil)."""
-    options = {}
-    if os.name == "nt":
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
-    try:
-        resultat = subprocess.run(
-            [cli] + list(arguments),
-            capture_output=True, text=True, timeout=60, errors="replace", **options
-        )
-    except (OSError, subprocess.TimeoutExpired) as erreur:
-        return False, str(erreur)
-    texte = (resultat.stdout or "") + (resultat.stderr or "")
-    return resultat.returncode == 0, texte.strip()
+    Les zones qui ne sont dans aucune section sont éteintes. `surcharge`
+    ({zone: couleur}) sert au mode test pour allumer une zone à part.
+    """
+    par_couleur = {}
+    for zone in range(nombre_zones):
+        if surcharge and zone in surcharge:
+            couleur = surcharge[zone]
+        else:
+            cle = section_de(config, zone)
+            couleur = config["sections"][cle]["couleur"] if cle else NOIR
+        par_couleur.setdefault(tuple(int(c) for c in couleur), []).append(zone)
+    return [(zones, couleur_fixe(couleur)) for couleur, zones in par_couleur.items()]
 
 
-def commande_lumiere(appareil, lumiere, couleur, power=False):
-    r, g, b = couleur
-    if power:
-        # Bouton Power : une couleur sur le courant, une sur batterie (la même ici).
-        return f"setpower={appareil},{lumiere},{r},{g},{b},{r},{g},{b}"
-    return f"setone={appareil},{lumiere},{r},{g},{b}"
-
-
-def commandes_section(config, cle):
-    section = config["sections"][cle]
-    return [
-        commande_lumiere(config["appareil"], lumiere, section["couleur"], section.get("power", False))
-        for lumiere in section["lumieres"]
-    ]
-
-
-def appliquer_tout(config, cli):
-    commandes = []
-    for cle, _ in SECTIONS:
-        commandes += commandes_section(config, cle)
-    if not commandes:
-        return True, ""
-    return lancer_cli(cli, commandes)
+def appliquer_config(config, surcharge=None, fabrique=Controleur):
+    """Envoie toutes les couleurs au boîtier. Retourne (nombre de zones, journal)."""
+    with fabrique() as controleur:
+        nombre = controleur.nombre_zones()
+        controleur.appliquer(
+            construire_groupes(config, nombre, surcharge), config.get("luminosite", 100))
+        return nombre, list(controleur.journal)
 
 
 def section_de(config, lumiere):
@@ -165,7 +135,7 @@ def regler_demarrage(actif):
         python = sans_console
     script = Path(__file__).resolve()
     fichier.write_text(
-        f'@echo off\r\nstart "" "{python}" "{script}" --appliquer\r\n', encoding="mbcs"
+        f'@echo off\nstart "" "{python}" "{script}" --appliquer\n', encoding="mbcs"
         if os.name == "nt" else "utf-8"
     )
     return True
@@ -184,7 +154,7 @@ def texte_lisible(couleur):
 
 def ouvrir_fenetre(config):
     import tkinter as tk
-    from tkinter import colorchooser, filedialog, messagebox
+    from tkinter import colorchooser
 
     FOND, PANNEAU, ORANGE, TEXTE = "#0d0d0d", "#1a1a1a", "#ff6a00", "#f2f2f2"
 
@@ -194,38 +164,20 @@ def ouvrir_fenetre(config):
     racine.resizable(False, False)
 
     etat = tk.StringVar(value="Prêt.")
-    cli = {"chemin": trouver_cli(config)}
+    memoire = {"zones": 70, "journal": [], "erreur": ""}
 
-    def exiger_cli():
-        if cli["chemin"]:
-            return cli["chemin"]
-        messagebox.showinfo(
-            "Alien Luminosité",
-            "Je ne trouve pas alienfx-cli.exe.\n\n"
-            "Il vient avec AlienFX Tools. Montre-moi où il est.",
-        )
-        chemin = filedialog.askopenfilename(
-            title="Où est alienfx-cli.exe ?", filetypes=[("alienfx-cli", "*.exe")]
-        )
-        if chemin:
-            cli["chemin"] = chemin
-            config["cli"] = chemin
-            sauvegarder_config(config)
-        return cli["chemin"]
-
-    def envoyer(commandes, message_ok):
-        chemin = exiger_cli()
-        if not chemin:
-            etat.set("alienfx-cli.exe introuvable.")
-            return False
-        if not commandes:
-            etat.set("Aucune lumière dans cette section. Passe par le mode test.")
-            return False
+    def envoyer(message_ok, surcharge=None):
         etat.set("Envoi aux lumières…")
         racine.update_idletasks()
-        reussi, texte = lancer_cli(chemin, commandes)
-        etat.set(message_ok if reussi else "Erreur : " + (texte or "alienfx-cli a échoué"))
-        return reussi
+        try:
+            memoire["zones"], memoire["journal"] = appliquer_config(config, surcharge)
+        except (ErreurControleur, OSError) as erreur:
+            memoire["erreur"] = str(erreur)
+            etat.set("Erreur : " + str(erreur))
+            return False
+        memoire["erreur"] = ""
+        etat.set(message_ok)
+        return True
 
     tk.Label(racine, text="ALIEN LUMINOSITÉ", bg=FOND, fg=ORANGE,
              font=("Segoe UI", 18, "bold")).pack(padx=20, pady=(16, 4))
@@ -245,8 +197,10 @@ def ouvrir_fenetre(config):
         config["sections"][cle]["couleur"] = [int(c) for c in couleur]
         sauvegarder_config(config)
         rafraichir()
-        nom = dict(SECTIONS)[cle]
-        envoyer(commandes_section(config, cle), f"{nom} : couleur appliquée.")
+        if not config["sections"][cle]["lumieres"]:
+            etat.set("Aucune lumière dans cette section. Passe par le mode test.")
+            return
+        envoyer(f"{dict(SECTIONS)[cle]} : couleur appliquée.")
 
     def autre_couleur(cle):
         resultat = colorchooser.askcolor(
@@ -282,8 +236,6 @@ def ouvrir_fenetre(config):
     # ---- mode test : trouver quel numéro allume quoi
 
     def mode_test():
-        if not exiger_cli():
-            return
         fenetre = tk.Toplevel(racine)
         fenetre.title("Mode test")
         fenetre.configure(bg=FOND)
@@ -292,43 +244,30 @@ def ouvrir_fenetre(config):
 
         numero = tk.IntVar(value=0)
         info = tk.StringVar()
-        en_power = tk.BooleanVar(value=False)
-        courant = {"lumiere": None}
 
-        def restaurer(lumiere):
-            cle = section_de(config, lumiere)
-            if cle:
-                section = config["sections"][cle]
-                couleur, power = section["couleur"], section.get("power", False)
-            else:
-                couleur, power = NOIR, False
-            lancer_cli(cli["chemin"], [commande_lumiere(config["appareil"], lumiere, couleur, power)])
-
-        def decrire():
-            cle = section_de(config, numero.get())
-            actuel = dict(SECTIONS)[cle] if cle else "aucune section"
-            info.set(f"Lumière {numero.get()} — rangée dans : {actuel}")
+        def lire_numero():
+            try:
+                valeur = numero.get()
+            except tk.TclError:
+                valeur = 0
+            valeur = max(0, min(memoire["zones"] - 1, valeur))
+            numero.set(valeur)
+            return valeur
 
         def allumer():
-            try:
-                lumiere = max(0, min(255, numero.get()))
-            except tk.TclError:
-                return
-            numero.set(lumiere)
-            if courant["lumiere"] is not None and courant["lumiere"] != lumiere:
-                restaurer(courant["lumiere"])
-            courant["lumiere"] = lumiere
-            lancer_cli(cli["chemin"], [
-                commande_lumiere(config["appareil"], lumiere, COULEUR_TEST, en_power.get())
-            ])
-            decrire()
+            lumiere = lire_numero()
+            reussi = envoyer(f"Mode test : lumière {lumiere} en vert.", {lumiere: COULEUR_TEST})
+            cle = section_de(config, lumiere)
+            actuel = dict(SECTIONS)[cle] if cle else "aucune section"
+            info.set(f"Lumière {lumiere} sur {memoire['zones'] - 1} — rangée dans : {actuel}"
+                     if reussi else etat.get())
 
         def bouger(pas):
-            numero.set(max(0, min(255, numero.get() + pas)))
+            numero.set(lire_numero() + pas)
             allumer()
 
         def ranger(cle):
-            lumiere = numero.get()
+            lumiere = lire_numero()
             for autre, _ in SECTIONS:
                 lumieres = config["sections"][autre]["lumieres"]
                 if lumiere in lumieres:
@@ -336,15 +275,11 @@ def ouvrir_fenetre(config):
             if cle:
                 section = config["sections"][cle]
                 section["lumieres"] = sorted(section["lumieres"] + [lumiere])
-                if cle == "logo":
-                    section["power"] = en_power.get()
             sauvegarder_config(config)
             rafraichir()
             bouger(1)
 
         def fermer():
-            if courant["lumiere"] is not None:
-                restaurer(courant["lumiere"])
             fenetre.destroy()
             appliquer()
 
@@ -352,7 +287,8 @@ def ouvrir_fenetre(config):
             fenetre, bg=FOND, fg=TEXTE, justify="left", font=("Segoe UI", 10),
             text="La lumière choisie s'allume en VERT sur le boîtier.\n"
                  "Regarde ce qui s'allume, puis clique sur la bonne section.\n"
-                 "Si rien ne s'allume, clique « Rien / suivante ».",
+                 "Si rien ne s'allume, clique « Rien / suivante ».\n"
+                 "Chaque changement prend 2 ou 3 secondes.",
         ).pack(padx=16, pady=(14, 8))
 
         ligne = tk.Frame(fenetre, bg=FOND)
@@ -364,7 +300,7 @@ def ouvrir_fenetre(config):
         saisie.bind("<Return>", lambda _evenement: allumer())
         tk.Button(ligne, text="▶", width=4, command=lambda: bouger(1)).pack(side="left", padx=4)
 
-        tk.Label(fenetre, textvariable=info, bg=FOND, fg=ORANGE,
+        tk.Label(fenetre, textvariable=info, bg=FOND, fg=ORANGE, wraplength=520,
                  font=("Segoe UI", 10, "bold")).pack(pady=6)
 
         rangement = tk.Frame(fenetre, bg=FOND)
@@ -375,32 +311,39 @@ def ouvrir_fenetre(config):
         tk.Button(rangement, text="Rien / suivante", relief="flat",
                   command=lambda: ranger(None)).pack(side="left", padx=3)
 
-        tk.Checkbutton(
-            fenetre, variable=en_power, command=allumer, bg=FOND, fg=TEXTE, selectcolor=PANNEAU,
-            activebackground=FOND, activeforeground=TEXTE,
-            text="Essayer comme bouton Power (si l'extraterrestre ne s'allume jamais autrement)",
-        ).pack(padx=16, pady=(8, 4))
-
-        tk.Button(fenetre, text="Terminé", width=14, command=fermer).pack(pady=(6, 14))
+        tk.Button(fenetre, text="Terminé", width=14, command=fermer).pack(pady=(10, 14))
         fenetre.protocol("WM_DELETE_WINDOW", fermer)
         allumer()
 
     def appliquer():
-        commandes = []
-        for cle, _ in SECTIONS:
-            commandes += commandes_section(config, cle)
-        envoyer(commandes, "Toutes les couleurs sont appliquées.")
+        envoyer("Toutes les couleurs sont appliquées.")
 
     def diagnostic():
-        chemin = exiger_cli()
-        if not chemin:
-            return
-        _, texte = lancer_cli(chemin, ["status"])
+        lignes = []
+        try:
+            with Controleur() as controleur:
+                lignes.append("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
+                lignes.append(f"Rapports HID : sortie {controleur.transport.taille_sortie} octets, "
+                              f"entrée {controleur.transport.taille_entree} octets")
+                lignes.append(f"Micrologiciel : {controleur.micrologiciel()}")
+                lignes.append(f"Nombre de zones : {controleur.nombre_zones()}")
+                echanges = list(controleur.journal)
+        except (ErreurControleur, OSError) as erreur:
+            lignes.append(f"ERREUR : {erreur}")
+            echanges = []
+        if memoire["erreur"]:
+            lignes.append(f"Dernière erreur d'envoi : {memoire['erreur']}")
+        lignes.append("")
+        lignes.append("Échanges du diagnostic (envoyé -> reçu) :")
+        lignes += [f"  {envoye}\n    -> {recu or '(rien)'}" for envoye, recu in echanges]
+        lignes.append("")
+        lignes.append("Derniers échanges d'un envoi de couleurs :")
+        lignes += [f"  {envoye}\n    -> {recu or '(rien)'}" for envoye, recu in memoire["journal"]]
         fenetre = tk.Toplevel(racine)
-        fenetre.title("Diagnostic — alienfx-cli status")
-        zone = tk.Text(fenetre, width=90, height=30)
+        fenetre.title("Diagnostic")
+        zone = tk.Text(fenetre, width=100, height=32)
         zone.pack(fill="both", expand=True)
-        zone.insert("1.0", texte or "(aucune réponse d'alienfx-cli)")
+        zone.insert("1.0", "\n".join(lignes))
 
     bas = tk.Frame(racine, bg=FOND)
     bas.pack(pady=(8, 4))
@@ -441,14 +384,12 @@ def ouvrir_fenetre(config):
 def principal():
     config = charger_config()
     if "--appliquer" in sys.argv[1:]:
-        cli = trouver_cli(config)
-        if not cli:
-            print("alienfx-cli.exe introuvable. Installe AlienFX Tools.")
+        try:
+            appliquer_config(config)
+        except (ErreurControleur, OSError) as erreur:
+            print(f"Erreur : {erreur}")
             return 1
-        reussi, texte = appliquer_tout(config, cli)
-        if texte:
-            print(texte)
-        return 0 if reussi else 1
+        return 0
     ouvrir_fenetre(config)
     return 0
 
