@@ -87,6 +87,10 @@ def ouvrir_fenetre(config, app):
     racine.title("Alien Luminosité")
     racine.configure(bg=FOND)
     racine.resizable(False, False)
+    try:
+        racine.iconbitmap(str(DOSSIER / "logo.ico"))     # notre propre petit extraterrestre
+    except tk.TclError:
+        pass
 
     etat = tk.StringVar(value="Prêt. Clique sur une partie du boîtier.")
     memoire = {"zones": 70, "journal": [], "erreur": ""}
