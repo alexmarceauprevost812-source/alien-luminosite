@@ -148,6 +148,13 @@ class Moteur(threading.Thread):
                 self.resultats.put(("erreur", str(erreur), demande[2] if demande else "effet en direct"))
                 # Un contrôleur qui ne répond plus ne doit pas être bombardé : on espace les essais.
                 attente = 1.5 if demande else min(30.0, 3.0 * self.erreurs)
+            except Exception as erreur:      # noqa: BLE001 — le moteur ne doit JAMAIS s'arrêter en silence
+                self._fermer()
+                self.erreurs += 1
+                self.son = None
+                self.resultats.put(("erreur", f"imprévu ({type(erreur).__name__}) : {erreur}",
+                                    demande[2] if demande else "effet en direct"))
+                attente = min(30.0, 3.0 * self.erreurs)
             time.sleep(attente)
         self._fermer()
 

@@ -20,7 +20,7 @@ import capteurs
 from controleur import MODE_FONDU, Controleur, ErreurControleur, couleur_fixe
 from moteur import DIRECT
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 DOSSIER = Path(__file__).resolve().parent
 INSTALLE = bool(getattr(sys, "frozen", False))      # vrai dans la version installée (.exe)
 
