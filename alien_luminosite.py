@@ -257,7 +257,10 @@ def ouvrir_fenetre(config):
 
         def allumer():
             lumiere = lire_numero()
-            reussi = envoyer(f"Mode test : lumière {lumiere} en vert.", {lumiere: COULEUR_TEST})
+            # Tout le reste est éteint : on voit sans doute possible ce que cette lumière éclaire.
+            seule = {zone: NOIR for zone in range(max(memoire["zones"], 256))}
+            seule[lumiere] = COULEUR_TEST
+            reussi = envoyer(f"Mode test : lumière {lumiere} allumée seule.", seule)
             cle = section_de(config, lumiere)
             actuel = dict(SECTIONS)[cle] if cle else "aucune section"
             info.set(f"Lumière {lumiere} sur {memoire['zones'] - 1} — rangée dans : {actuel}"
@@ -286,7 +289,7 @@ def ouvrir_fenetre(config):
 
         tk.Label(
             fenetre, bg=FOND, fg=TEXTE, justify="left", font=("Segoe UI", 10),
-            text="La lumière choisie s'allume en VERT sur le boîtier.\n"
+            text="Tout le boîtier s'éteint, sauf la lumière choisie, qui s'allume en VERT.\n"
                  "Regarde ce qui s'allume, puis clique sur la bonne section.\n"
                  "Si rien ne s'allume, clique « Rien / suivante ».\n"
                  "Chaque changement prend 2 ou 3 secondes.",
