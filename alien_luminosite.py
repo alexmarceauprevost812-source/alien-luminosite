@@ -31,7 +31,7 @@ SECTIONS = [
 CONFIG_DEFAUT = {
     "luminosite": 100,
     "sections": {
-        "barre": {"lumieres": list(range(13, 61)), "couleur": [255, 0, 0]},
+        "barre": {"lumieres": list(range(0, 61)), "couleur": [255, 0, 0]},
         "fan": {"lumieres": [65, 66, 67, 68], "couleur": [255, 255, 255]},
         "logo": {"lumieres": [61, 62, 63, 64], "couleur": [150, 0, 255]},
     },
