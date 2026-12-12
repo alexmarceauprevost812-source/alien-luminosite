@@ -20,7 +20,7 @@ import capteurs
 from controleur import MODE_FONDU, Controleur, ErreurControleur, couleur_fixe
 from moteur import DIRECT
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 DOSSIER = Path(__file__).resolve().parent
 INSTALLE = bool(getattr(sys, "frozen", False))      # vrai dans la version installée (.exe)
 
@@ -354,6 +354,30 @@ def carte_des_lumieres(config):
     return 0
 
 
+_VERROU = []          # garde le verrou Windows en vie tant que l'app tourne
+
+
+def deja_ouverte():
+    """Vrai si une autre fenêtre d'Alien Luminosité tourne déjà (Windows).
+
+    Deux copies qui parlent au boîtier en même temps peuvent geler son contrôleur :
+    on n'en laisse donc jamais ouvrir une deuxième.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        noyau = ctypes.WinDLL("kernel32", use_last_error=True)
+        noyau.CreateMutexW.restype = ctypes.c_void_p
+        noyau.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        verrou = noyau.CreateMutexW(None, False, "AlienLuminosite-une-seule-copie")
+        existe = ctypes.get_last_error() == 183          # ERROR_ALREADY_EXISTS
+        _VERROU.append(verrou)
+        return existe
+    except (OSError, AttributeError):
+        return False
+
+
 def principal():
     if "--version" in sys.argv[1:]:
         import fenetre  # noqa: F401  (vérifie aussi que la fenêtre est bien dans le programme)
@@ -374,6 +398,20 @@ def principal():
         except (ErreurControleur, OSError) as erreur:
             print(f"Erreur : {erreur}")
             return 1
+        return 0
+    if deja_ouverte():
+        try:
+            import tkinter
+            from tkinter import messagebox
+            cachee = tkinter.Tk()
+            cachee.withdraw()
+            messagebox.showinfo(
+                "Alien Luminosité",
+                "Alien Luminosité est déjà ouverte.\n\nRegarde dans la barre des tâches : "
+                "une seule copie à la fois peut parler au boîtier.")
+            cachee.destroy()
+        except Exception:
+            pass
         return 0
     from fenetre import ouvrir_fenetre
     ouvrir_fenetre(config, sys.modules[__name__])

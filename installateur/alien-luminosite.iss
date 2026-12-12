@@ -1,6 +1,6 @@
 ﻿; Installateur Windows d'Alien Luminosité (Inno Setup 6).
 ; Il s'installe pour l'utilisateur seulement : aucun mot de passe administrateur.
-#define Version "1.4.0"
+#define Version "1.4.1"
 
 [Setup]
 AppId={{8E1B6C0A-3A52-4B7E-9C1D-A11E4C0D1250}

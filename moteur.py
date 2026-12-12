@@ -50,6 +50,7 @@ class Moteur(threading.Thread):
         self.lissage = 0.0
         self.luminosites = {}                # section -> dernière luminosité envoyée pour le son
         self.prochaine_chaleur = 0.0
+        self.erreurs = 0                     # erreurs de suite : plus il y en a, plus on attend
 
     # ---- appelé par la fenêtre
 
@@ -140,10 +141,13 @@ class Moteur(threading.Thread):
                     attente = 0.02
                 else:
                     attente = self._vivre()
+                self.erreurs = 0
             except (ErreurControleur, OSError) as erreur:
                 self._fermer()
+                self.erreurs += 1
                 self.resultats.put(("erreur", str(erreur), demande[2] if demande else "effet en direct"))
-                attente = 1.5 if demande else 3.0
+                # Un contrôleur qui ne répond plus ne doit pas être bombardé : on espace les essais.
+                attente = 1.5 if demande else min(30.0, 3.0 * self.erreurs)
             time.sleep(attente)
         self._fermer()
 
