@@ -416,8 +416,52 @@ def diagnostic_console():
     return 0
 
 
+def carte_des_lumieres(config):
+    """Allume les lumières inconnues 3 par 3 (rouge, vert, bleu) pendant qu'on filme.
+
+    Tout le reste est éteint. Un mélange se décode tout seul : jaune = rouge + vert,
+    cyan = vert + bleu, rose = rouge + bleu, blanc = les trois.
+    """
+    import time
+
+    a_tester = list(range(0, 13)) + list(range(61, 70))
+    couleurs = [("ROUGE", (255, 0, 0)), ("VERT", (0, 255, 0)), ("BLEU", (0, 0, 255))]
+
+    def dire(texte):
+        print(texte, flush=True)
+
+    try:
+        with Controleur() as controleur:
+            nombre = controleur.nombre_zones()
+            toutes = list(range(nombre))
+            dire("Commence à filmer le boîtier maintenant (fan, U et extraterrestre visibles).")
+            time.sleep(5)
+            dire("Départ : tout en BLANC")
+            controleur.appliquer([(toutes, couleur_fixe((255, 255, 255)))])
+            time.sleep(4)
+            for debut in range(0, len(a_tester), 3):
+                lot = [zone for zone in a_tester[debut:debut + 3] if zone < nombre]
+                groupes = [([zone], couleur_fixe(couleur))
+                           for zone, (_, couleur) in zip(lot, couleurs)]
+                reste = [zone for zone in toutes if zone not in lot]
+                groupes.append((reste, couleur_fixe(NOIR)))
+                dire("  " + ", ".join(f"{zone} = {nom}" for zone, (nom, _) in zip(lot, couleurs)))
+                controleur.appliquer(groupes)
+                time.sleep(4)
+            dire("Fin : tout en BLANC, puis retour à tes couleurs. Tu peux arrêter de filmer.")
+            controleur.appliquer([(toutes, couleur_fixe((255, 255, 255)))])
+            time.sleep(3)
+            controleur.appliquer(construire_groupes(config, nombre), config.get("luminosite", 100))
+    except (ErreurControleur, OSError) as erreur:
+        dire(f"ERREUR : {erreur}")
+        return 1
+    return 0
+
+
 def principal():
     config = charger_config()
+    if "--carte" in sys.argv[1:]:
+        return carte_des_lumieres(config)
     if "--diagnostic" in sys.argv[1:]:
         return diagnostic_console()
     if "--appliquer" in sys.argv[1:]:
