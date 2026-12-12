@@ -16,9 +16,11 @@ import os
 import sys
 from pathlib import Path
 
+import capteurs
 from controleur import MODE_FONDU, Controleur, ErreurControleur, couleur_fixe
+from moteur import DIRECT
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 DOSSIER = Path(__file__).resolve().parent
 INSTALLE = bool(getattr(sys, "frozen", False))      # vrai dans la version installée (.exe)
 
@@ -66,7 +68,11 @@ MODES = [
     ("respiration", "Respiration"),
     ("fondu", "Fondu entre 2 couleurs"),
     ("poursuite", "Poursuite (lumière qui court)"),
+    ("chaleur", "Chaleur (suit la carte graphique)"),
+    ("son", "Son (bat avec le volume)"),
 ]
+# Chaleur et son sont des effets « en direct » : ils vivent tant que l'app est ouverte.
+MODES_EN_DIRECT = ("chaleur", "son")
 # Vitesse 1 (lent) à 5 (rapide) -> durée d'une étape, en millisecondes.
 DUREES = {1: 4000, 2: 3000, 3: 2000, 4: 1200, 5: 700}
 PHASES = 10          # la poursuite : une lumière sur 10 est de la 2e couleur, et ça avance
@@ -190,7 +196,11 @@ def reglage_de(config, zone, surcharge=None):
         return ("fixe", tuple(int(c) for c in a_part), NOIR, 3, 0)
     mode = section.get("mode", "fixe")
     couleur = tuple(int(c) for c in section["couleur"])
-    if mode == "fixe":
+    if mode == "chaleur":
+        # La couleur du palier de chaleur en cours ; le moteur renvoie les couleurs quand il change.
+        return ("fixe", capteurs.couleur_chaleur(DIRECT["palier"]), NOIR, 3, 0)
+    if mode in ("fixe", "son"):
+        # Son : la couleur reste fixe, c'est la luminosité que le moteur fait battre.
         return ("fixe", couleur, NOIR, 3, 0)
     vitesse = int(section.get("vitesse", 3))
     if mode == "respiration":
@@ -357,6 +367,8 @@ def principal():
     if "--diagnostic" in sys.argv[1:]:
         return diagnostic_console()
     if "--appliquer" in sys.argv[1:]:
+        if any(s.get("mode") == "chaleur" for s in config["sections"].values()):
+            DIRECT["palier"] = capteurs.palier_de(capteurs.lire_chaleur()[0])
         try:
             appliquer_config(config)
         except (ErreurControleur, OSError) as erreur:

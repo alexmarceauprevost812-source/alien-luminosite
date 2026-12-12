@@ -337,13 +337,13 @@ class Controleur:
                                  tempo >> 8, tempo & 0xFF, r, g, b))
             self._envoyer(charge)
 
-    def regler_luminosite(self, pourcent, zones):
+    def regler_luminosite(self, pourcent, zones, delai=0.07):
         attenuation = 100 - max(0, min(100, int(pourcent)))
         zones = list(zones)
         for debut in range(0, len(zones), ZONES_PAR_PAQUET):
             paquet = zones[debut:debut + ZONES_PAR_PAQUET]
             self._envoyer(bytes((0x03, CMD_LUMINOSITE, attenuation, 0, len(paquet)))
-                          + bytes(paquet))
+                          + bytes(paquet), delai)
 
     def appliquer(self, groupes, luminosite=100):
         """groupes : liste de (zones, actions). Toutes les zones du boîtier

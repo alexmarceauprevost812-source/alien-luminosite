@@ -16,6 +16,15 @@ Télécharge **AlienLuminosite-Installateur.exe** dans la page [Releases](https:
 
 Windows affiche « Windows a protégé votre ordinateur » parce que le programme n'est pas signé : clique **Informations complémentaires**, puis **Exécuter quand même**.
 
+## Effets en direct (version 1.4)
+
+Deux effets vivent tant que l'app est ouverte :
+
+- **Chaleur** : la couleur suit la température de la carte graphique (NVIDIA), du bleu au rouge, en 5 paliers. Sans carte NVIDIA, elle suit l'occupation du processeur.
+- **Son** : la luminosité bat avec le volume de ce que l'ordinateur joue. Rien n'est enregistré ni écouté : l'app lit seulement un niveau, comme l'aiguille d'un vumètre.
+
+Le boîtier met 2 à 3 secondes à changer de couleur, mais il change de luminosité beaucoup plus vite : c'est pour ça que le son joue sur la luminosité.
+
 ## Quels ordinateurs ?
 
 Les Alienware qui ont le contrôleur de lumières AW-ELC (rapports USB de 33 octets). L'app lit le modèle et le nombre de lumières toute seule.

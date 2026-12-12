@@ -15,7 +15,9 @@ import urllib.parse
 import webbrowser
 from pathlib import Path
 
+import capteurs
 from controleur import Controleur, ErreurControleur
+from moteur import DIRECT, LUMINOSITE_MIN, Moteur, luminosite_pour
 
 # Dans la version installée (.exe), les images sont rangées avec le programme.
 DOSSIER = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -100,44 +102,28 @@ def ouvrir_fenetre(config, app):
     etat = tk.StringVar(value="Prêt. Clique sur une partie du boîtier.")
     memoire = {"zones": 70, "journal": [], "erreur": ""}
     choix = {"section": "barre", "leds": set()}      # ce qui est sélectionné
-    envoi = {"actif": False, "suivant": None, "resultat": None}
-
     # ------------------------------------------------ envoi aux lumières
-    # L'envoi prend 2 ou 3 secondes : il se fait à part pour que la fenêtre
-    # reste vivante. Si on reclique pendant un envoi, seul le dernier compte.
+    # Le moteur est le seul à parler au boîtier, dans son propre fil : la fenêtre
+    # reste vivante pendant les 2 ou 3 secondes d'un envoi, et les effets en direct
+    # (chaleur, son) ne peuvent pas se marcher dessus avec un clic.
+    moteur = Moteur(app)
+    moteur.start()
 
     def envoyer(message_ok="Lumières à jour.", surcharge=None):
-        if envoi["actif"]:
-            envoi["suivant"] = (message_ok, surcharge)
-            return
-        envoi["actif"] = True
         etat.set("Envoi aux lumières…")
-        copie = json.loads(json.dumps(config))
-
-        def travail():
-            try:
-                resultat = ("ok", app.appliquer_config(copie, surcharge))
-            except (ErreurControleur, OSError) as erreur:
-                resultat = ("erreur", str(erreur))
-            envoi["resultat"] = (resultat, message_ok)
-
-        threading.Thread(target=travail, daemon=True).start()
+        moteur.demander(config, surcharge, message_ok)
 
     def surveiller_envoi():
-        if envoi["resultat"] is not None:
-            (genre, valeur), message_ok = envoi["resultat"]
-            envoi["resultat"] = None
-            envoi["actif"] = False
+        while not moteur.resultats.empty():
+            genre, valeur, message = moteur.resultats.get_nowait()
             if genre == "ok":
                 memoire["zones"], memoire["journal"] = valeur
                 memoire["erreur"] = ""
-                etat.set(message_ok)
+                if not moteur.occupe():
+                    etat.set(message)
             else:
                 memoire["erreur"] = valeur
                 etat.set("Erreur : " + valeur)
-            if envoi["suivant"] is not None:
-                suivant, envoi["suivant"] = envoi["suivant"], None
-                envoyer(*suivant)
         racine.after(100, surveiller_envoi)
 
     def enregistrer_et_envoyer(message):
@@ -201,6 +187,12 @@ def ouvrir_fenetre(config, app):
         mode = section.get("mode", "fixe")
         if mode == "fixe":
             return couleur
+        if mode == "chaleur":
+            return capteurs.couleur_chaleur(DIRECT["palier"])
+        if mode == "son":
+            # Même calcul que le moteur : la lumière bat avec le volume.
+            force = luminosite_pour(DIRECT["son"], section.get("vitesse", 3)) / 100
+            return melange((0, 0, 0), couleur, max(LUMINOSITE_MIN / 100, force))
         duree = app.duree_de(section.get("vitesse", 3)) / 1000
         if mode == "poursuite":
             pas = max(0.06, duree / app.PHASES)
@@ -317,6 +309,21 @@ def ouvrir_fenetre(config, app):
             activeforeground=TEXTE, anchor="w", font=("Segoe UI", 10))
         boutons_mode[cle_mode].pack(fill="x")
 
+    en_direct = tk.Label(boite_mode, bg=PANNEAU, fg=ORANGE, font=("Segoe UI", 9),
+                         wraplength=280, justify="left")
+
+    def afficher_en_direct():
+        """Ce que l'effet en direct mesure en ce moment (chaleur ou volume)."""
+        mode_actuel = sections[choix["section"]].get("mode")
+        if mode_actuel == "chaleur":
+            nom = capteurs.PALIERS[DIRECT["palier"]][0]
+            en_direct.configure(text=(DIRECT["texte_chaleur"] or "Lecture de la chaleur…") + f" — {nom}")
+        elif mode_actuel == "son":
+            barres = "▮" * round(DIRECT["son"] * 20)
+            en_direct.configure(text=("Volume : " + (barres or "silence")) if DIRECT["son_lisible"]
+                                else "Le son de l'ordinateur n'est pas lisible pour l'instant.")
+        racine.after(120, afficher_en_direct)
+
     # -- Couleur
     boite_couleur = boite("Couleur")
     cible = tk.IntVar(value=1)                    # 1 = couleur, 2 = 2e couleur
@@ -361,7 +368,8 @@ def ouvrir_fenetre(config, app):
               command=autre_couleur).grid(row=3, column=1, padx=2, pady=2)
 
     # -- Vitesse
-    boite_vitesse = boite("Vitesse de l'animation")
+    TITRE_VITESSE, TITRE_SON = "Vitesse de l'animation", "Sensibilité au son"
+    boite_vitesse = boite(TITRE_VITESSE)
     vitesse = tk.IntVar(value=3)
     regle = tk.Scale(boite_vitesse, from_=1, to=5, orient="horizontal", variable=vitesse,
                      bg=PANNEAU, fg=TEXTE, troughcolor=FOND, highlightthickness=0,
@@ -369,14 +377,17 @@ def ouvrir_fenetre(config, app):
     regle.pack()
     bouts = tk.Frame(boite_vitesse, bg=PANNEAU)
     bouts.pack(fill="x")
-    tk.Label(bouts, text="Lent", bg=PANNEAU, fg=GRIS).pack(side="left")
-    tk.Label(bouts, text="Rapide", bg=PANNEAU, fg=GRIS).pack(side="right")
+    bout_gauche = tk.Label(bouts, text="Lent", bg=PANNEAU, fg=GRIS)
+    bout_gauche.pack(side="left")
+    bout_droit = tk.Label(bouts, text="Rapide", bg=PANNEAU, fg=GRIS)
+    bout_droit.pack(side="right")
 
     def vitesse_bouge(_valeur):
         sections[choix["section"]]["vitesse"] = vitesse.get()     # l'image suit tout de suite
 
     def vitesse_lachee(_evenement):
-        enregistrer_et_envoyer(f"{noms[choix['section']]} : vitesse {vitesse.get()} sur 5.")
+        quoi = "sensibilité" if sections[choix["section"]].get("mode") == "son" else "vitesse"
+        enregistrer_et_envoyer(f"{noms[choix['section']]} : {quoi} {vitesse.get()} sur 5.")
 
     regle.configure(command=vitesse_bouge)
     regle.bind("<ButtonRelease-1>", vitesse_lachee)
@@ -400,10 +411,24 @@ def ouvrir_fenetre(config, app):
         else:
             cible.set(1)
             ligne_cible.pack_forget()
-        if section.get("mode", "fixe") == "fixe":
+        mode_actuel = section.get("mode", "fixe")
+        # La chaleur choisit elle-même sa couleur : la palette ne sert pas.
+        if mode_actuel == "chaleur":
+            boite_couleur.pack_forget()
+        else:
+            boite_couleur.pack(after=boite_mode, fill="x", pady=(10, 0))
+        if mode_actuel in ("fixe", "chaleur"):
             boite_vitesse.pack_forget()
         else:
+            son = mode_actuel == "son"
+            boite_vitesse.configure(text=TITRE_SON if son else TITRE_VITESSE)
+            bout_gauche.configure(text="Peu" if son else "Lent")
+            bout_droit.configure(text="Beaucoup" if son else "Rapide")
             boite_vitesse.pack(after=boite_couleur, fill="x", pady=(10, 0))
+        if mode_actuel in app.MODES_EN_DIRECT:
+            en_direct.pack(fill="x", pady=(4, 0))
+        else:
+            en_direct.pack_forget()
 
     # ---- mode test : trouver quel numéro allume quoi
 
@@ -539,6 +564,9 @@ def ouvrir_fenetre(config, app):
 
     def diagnostic():
         lignes = []
+        # Le moteur lâche le boîtier le temps du diagnostic : jamais deux connexions à la fois.
+        if not moteur.lacher():
+            lignes.append("Le moteur n'a pas lâché le boîtier à temps (un envoi était en cours). Réessaie.")
         try:
             with Controleur() as controleur:
                 lignes.append("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
@@ -548,8 +576,13 @@ def ouvrir_fenetre(config, app):
         except (ErreurControleur, OSError) as erreur:
             lignes.append(f"ERREUR : {erreur}")
             echanges = []
+        finally:
+            moteur.reprendre()
         if memoire["erreur"]:
             lignes.append(f"Dernière erreur d'envoi : {memoire['erreur']}")
+        chaleur, texte_chaleur = capteurs.lire_chaleur()
+        lignes.append(f"Chaleur : {texte_chaleur}")
+        lignes.append("Son : " + ("lisible" if DIRECT["son_lisible"] else "non lisible"))
         lignes.append("")
         lignes.append("Échanges du diagnostic (envoyé -> reçu) :")
         lignes += [f"  {envoye}\n    -> {recu or '(rien)'}" for envoye, recu in echanges]
@@ -602,6 +635,10 @@ def ouvrir_fenetre(config, app):
     rafraichir_panneau()
     dessiner()
     surveiller_envoi()
+    afficher_en_direct()
+    # Au démarrage, on envoie les réglages : les effets en direct (chaleur, son) se mettent à vivre.
+    if any(s.get("mode") in app.MODES_EN_DIRECT for s in sections.values()) and not config.get("a_ranger"):
+        envoyer("Effets en direct démarrés.")
     if config.get("a_ranger"):
         racine.after(400, premiere_fois)
     racine.mainloop()
