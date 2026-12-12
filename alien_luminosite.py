@@ -27,13 +27,15 @@ SECTIONS = [
     ("logo", "Extraterrestre"),
 ]
 
-# Numéros trouvés sur un Aurora ACT1250. Le mode test sert à les corriger.
+# Numéros vérifiés en photo sur un Aurora ACT1250 (70 zones) : le U = 0 à 60,
+# l'extraterrestre = 63 à 65, le fan = 66 à 68. Les zones 61, 62 et 69 n'éclairent rien.
+# Le mode test sert à les corriger sur un autre boîtier.
 CONFIG_DEFAUT = {
     "luminosite": 100,
     "sections": {
         "barre": {"lumieres": list(range(0, 61)), "couleur": [255, 0, 0]},
-        "fan": {"lumieres": [65, 66, 67, 68], "couleur": [255, 255, 255]},
-        "logo": {"lumieres": [61, 62, 63, 64], "couleur": [150, 0, 255]},
+        "fan": {"lumieres": [66, 67, 68], "couleur": [255, 255, 255]},
+        "logo": {"lumieres": [63, 64, 65], "couleur": [150, 0, 255]},
     },
 }
 
