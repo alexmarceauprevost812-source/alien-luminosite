@@ -417,13 +417,11 @@ def diagnostic_console():
 
 
 def carte_des_lumieres(config):
-    """Allume les lumières inconnues 3 par 3 (rouge, vert, bleu) pendant qu'on filme.
+    """Allume les lumières inconnues 3 par 3 (rouge, vert, bleu), une photo à la fois.
 
     Tout le reste est éteint. Un mélange se décode tout seul : jaune = rouge + vert,
     cyan = vert + bleu, rose = rouge + bleu, blanc = les trois.
     """
-    import time
-
     a_tester = list(range(0, 13)) + list(range(61, 70))
     couleurs = [("ROUGE", (255, 0, 0)), ("VERT", (0, 255, 0)), ("BLEU", (0, 0, 255))]
 
@@ -434,23 +432,21 @@ def carte_des_lumieres(config):
         with Controleur() as controleur:
             nombre = controleur.nombre_zones()
             toutes = list(range(nombre))
-            dire("Commence à filmer le boîtier maintenant (fan, U et extraterrestre visibles).")
-            time.sleep(5)
-            dire("Départ : tout en BLANC")
-            controleur.appliquer([(toutes, couleur_fixe((255, 255, 255)))])
-            time.sleep(4)
-            for debut in range(0, len(a_tester), 3):
-                lot = [zone for zone in a_tester[debut:debut + 3] if zone < nombre]
+            lots = [a_tester[debut:debut + 3] for debut in range(0, len(a_tester), 3)]
+            dire(f"Il y a {len(lots)} photos à prendre. Pour chacune :")
+            dire("  1) attends que les lumières changent  2) prends une PHOTO du boîtier")
+            dire("  3) reviens ici et appuie sur Entrée pour passer à la suivante")
+            dire("")
+            for numero, lot in enumerate(lots, start=1):
+                lot = [zone for zone in lot if zone < nombre]
                 groupes = [([zone], couleur_fixe(couleur))
                            for zone, (_, couleur) in zip(lot, couleurs)]
                 reste = [zone for zone in toutes if zone not in lot]
                 groupes.append((reste, couleur_fixe(NOIR)))
-                dire("  " + ", ".join(f"{zone} = {nom}" for zone, (nom, _) in zip(lot, couleurs)))
                 controleur.appliquer(groupes)
-                time.sleep(4)
-            dire("Fin : tout en BLANC, puis retour à tes couleurs. Tu peux arrêter de filmer.")
-            controleur.appliquer([(toutes, couleur_fixe((255, 255, 255)))])
-            time.sleep(3)
+                detail = ", ".join(f"{zone} = {nom}" for zone, (nom, _) in zip(lot, couleurs))
+                input(f"PHOTO {numero} sur {len(lots)}  ({detail})  -> prends la photo, puis Entrée ")
+            dire("Fini ! Retour à tes couleurs.")
             controleur.appliquer(construire_groupes(config, nombre), config.get("luminosite", 100))
     except (ErreurControleur, OSError) as erreur:
         dire(f"ERREUR : {erreur}")
