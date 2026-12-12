@@ -7,6 +7,7 @@ aucun logiciel Dell ni AlienFX n'est requis.
 Usage :
     python alien_luminosite.py              ouvre la fenêtre
     python alien_luminosite.py --appliquer  remet les couleurs sauvegardées, sans fenêtre
+    python alien_luminosite.py --diagnostic vérifie que le boîtier est reconnu
 """
 
 import json
@@ -381,8 +382,27 @@ def ouvrir_fenetre(config):
     racine.mainloop()
 
 
+def diagnostic_console():
+    """Vérifie que le boîtier est reconnu et affiche les échanges."""
+    try:
+        with Controleur() as controleur:
+            print("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
+            print(f"Rapports HID : sortie {controleur.transport.taille_sortie} octets, "
+                  f"entrée {controleur.transport.taille_entree} octets")
+            print(f"Micrologiciel : {controleur.micrologiciel()}")
+            print(f"Nombre de zones : {controleur.nombre_zones()}")
+            for envoye, recu in controleur.journal:
+                print(f"  {envoye}\n    -> {recu or '(rien)'}")
+    except (ErreurControleur, OSError) as erreur:
+        print(f"ERREUR : {erreur}")
+        return 1
+    return 0
+
+
 def principal():
     config = charger_config()
+    if "--diagnostic" in sys.argv[1:]:
+        return diagnostic_console()
     if "--appliquer" in sys.argv[1:]:
         try:
             appliquer_config(config)
