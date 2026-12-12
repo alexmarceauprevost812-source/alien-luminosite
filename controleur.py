@@ -47,6 +47,7 @@ class TransportWindows:
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self.poignee = None
         self.taille_sortie = 0
+        self.produit = ""                 # numéro USB du contrôleur ouvert
         self.taille_entree = 0
         self.collections = []      # ce que Windows expose, pour le diagnostic
         self.methode = None        # façon d'envoyer qui a fonctionné
@@ -125,7 +126,9 @@ class TransportWindows:
         if not liste or liste == ctypes.c_void_p(-1).value:
             return []
         chemins = []
-        motif = "vid_%04x&pid_%04x" % (ID_VENDEUR, ID_PRODUIT)
+        # Tous les contrôleurs Alienware : le bon est reconnu ensuite à la taille
+        # de ses rapports (33 octets), peu importe le modèle du boîtier.
+        motif = "vid_%04x&pid_" % ID_VENDEUR
         index = 0
         try:
             while True:
@@ -151,6 +154,8 @@ class TransportWindows:
                     chemins.append(chemin)
         finally:
             self.setupapi.SetupDiDestroyDeviceInfoList(liste)
+        connu = "pid_%04x" % ID_PRODUIT          # le modèle déjà vérifié passe en premier
+        chemins.sort(key=lambda chemin: connu not in chemin.lower())
         return chemins
 
     def _ouvrir(self):
@@ -158,7 +163,7 @@ class TransportWindows:
         chemins = self._chemins()
         if not chemins:
             raise ErreurControleur(
-                "Contrôleur Alienware AW-ELC introuvable (USB 187c:0550).")
+                "Aucun contrôleur de lumières Alienware trouvé sur cet ordinateur.")
         invalide = ctypes.c_void_p(-1).value
         for chemin in chemins:
             poignee = self.kernel32.CreateFileW(
@@ -174,8 +179,11 @@ class TransportWindows:
                 "page 0x%04x usage 0x%04x : entrée %d, sortie %d, fonction %d" % (
                     capacites.page, capacites.usage, capacites.entree,
                     capacites.sortie, capacites.fonction))
-            if self.poignee is None and capacites.sortie >= TAILLE and capacites.entree >= TAILLE:
+            if (self.poignee is None and capacites.sortie in (TAILLE, TAILLE + 1)
+                    and capacites.entree in (TAILLE, TAILLE + 1)):
                 self.poignee = poignee
+                trouve = chemin.lower().find("pid_")
+                self.produit = chemin[trouve + 4:trouve + 8].lower() if trouve >= 0 else ""
                 self.taille_sortie = capacites.sortie
                 self.taille_entree = capacites.entree
                 continue
@@ -183,7 +191,8 @@ class TransportWindows:
         if self.poignee is not None:
             return
         raise ErreurControleur(
-            "Contrôleur trouvé, mais impossible de l'ouvrir. "
+            "Un appareil Alienware est là, mais pas un contrôleur de lumières que l'app "
+            "connaît, ou bien il est occupé. "
             "Ferme AlienFX Control et Alienware Command Center, puis réessaie.")
 
     def _fichier(self, fonction, tampon, taille, attente_ms):

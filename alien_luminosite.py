@@ -18,7 +18,7 @@ from pathlib import Path
 
 from controleur import MODE_FONDU, Controleur, ErreurControleur, couleur_fixe
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 DOSSIER = Path(__file__).resolve().parent
 INSTALLE = bool(getattr(sys, "frozen", False))      # vrai dans la version installée (.exe)
 
@@ -91,14 +91,73 @@ NOIR = (0, 0, 0)
 
 # ---------------------------------------------------------------- config
 
-def charger_config():
+# ------------------------------------------- reconnaître la machine
+
+DOSSIER_PROFILS = Path(getattr(sys, "_MEIPASS", DOSSIER)) / "profils"
+DEPOT = "https://github.com/alexmarceauprevost812-source/alien-luminosite"
+
+
+def modele_machine():
+    """Le nom du modèle, tel que Windows le connaît (ex. « Alienware Aurora ACT1250 »)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\BIOS") as cle:
+            return str(winreg.QueryValueEx(cle, "SystemProductName")[0]).strip()
+    except (ImportError, OSError):
+        return ""
+
+
+def detecter(fabrique=Controleur):
+    """Lit la machine : modèle, nombre de lumières, contrôleur. Jamais d'exception."""
+    lu = {"modele": modele_machine(), "zones": 0, "produit": "", "erreur": ""}
+    try:
+        with fabrique() as controleur:
+            lu["zones"] = controleur.nombre_zones()
+            lu["produit"] = getattr(controleur.transport, "produit", "")
+    except (ErreurControleur, OSError) as erreur:
+        lu["erreur"] = str(erreur)
+    return lu
+
+
+def profil_pour(modele, zones):
+    """Cherche un rangement déjà connu pour ce modèle (dossier profils/)."""
+    if not DOSSIER_PROFILS.is_dir():
+        return None
+    for fichier in sorted(DOSSIER_PROFILS.glob("*.json")):
+        try:
+            profil = json.loads(fichier.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if profil.get("zones") == zones and str(profil.get("modele", "?")).lower() in modele.lower():
+            return profil
+    return None
+
+
+def config_premiere_fois(lu):
+    """Premier démarrage : rangement connu si le modèle l'est, sinon tout est à ranger."""
+    config = json.loads(json.dumps(CONFIG_DEFAUT))
+    config["modele"] = lu["modele"]
+    if lu["erreur"]:
+        return config                       # pas de contrôleur : on montre quand même la fenêtre
+    profil = profil_pour(lu["modele"], lu["zones"])
+    for cle, _ in SECTIONS:
+        config["sections"][cle]["lumieres"] = list(profil["sections"].get(cle, [])) if profil else []
+    config["a_ranger"] = profil is None     # modèle inconnu : l'assistant va s'ouvrir
+    return config
+
+
+def charger_config(lire_machine=False):
     config = json.loads(json.dumps(CONFIG_DEFAUT))  # copie profonde
+    if lire_machine and not FICHIER_CONFIG.exists():
+        return config_premiere_fois(detecter())
     if FICHIER_CONFIG.exists():
         try:
             lue = json.loads(FICHIER_CONFIG.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return config
         config["luminosite"] = int(lue.get("luminosite", 100))
+        config["a_ranger"] = bool(lue.get("a_ranger", False))
         for cle, _ in SECTIONS:
             section = lue.get("sections", {}).get(cle)
             if isinstance(section, dict):
@@ -291,7 +350,8 @@ def principal():
         import tkinter  # noqa: F401
         print("Alien Luminosité", VERSION)
         return 0 if fenetre.IMAGE.exists() else 3      # 3 = l'image du boîtier manque
-    config = charger_config()
+    arguments = [a for a in sys.argv[1:] if a.startswith("--")]
+    config = charger_config(lire_machine=not arguments)     # la fenêtre lit la machine
     if "--carte" in sys.argv[1:]:
         return carte_des_lumieres(config)
     if "--diagnostic" in sys.argv[1:]:

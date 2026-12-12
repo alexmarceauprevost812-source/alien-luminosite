@@ -7,9 +7,12 @@ Fixe ou animation, la couleur, la vitesse. L'image montre l'effet en direct.
 
 import json
 import math
+import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import webbrowser
 from pathlib import Path
 
 from controleur import Controleur, ErreurControleur
@@ -80,7 +83,7 @@ def places_anneau(nombre):
 def ouvrir_fenetre(config, app):
     """`app` est le module alien_luminosite (réglages, envoi aux lumières)."""
     import tkinter as tk
-    from tkinter import colorchooser
+    from tkinter import colorchooser, messagebox
 
     sections = config["sections"]
     noms = dict(app.SECTIONS)
@@ -161,7 +164,7 @@ def ouvrir_fenetre(config, app):
 
     cadre_choix = toile.create_rectangle(0, 0, 0, 0, outline="#ffffff", dash=(4, 4))
 
-    lumieres_barre = sections["barre"]["lumieres"]
+    lumieres_barre = list(sections["barre"]["lumieres"])     # telles que dessinées sur l'image
     places = places_anneau(len(lumieres_barre))
     halos, traits, marques = [], [], []
     for debut, milieu, fin in places:
@@ -285,6 +288,8 @@ def ouvrir_fenetre(config, app):
 
     tk.Label(droite, text="ALIEN LUMINOSITÉ", bg=FOND, fg=ORANGE,
              font=("Segoe UI", 17, "bold")).pack(anchor="w")
+    tk.Label(droite, bg=FOND, fg=GRIS, font=("Segoe UI", 9), wraplength=300, justify="left",
+             text="Machine : " + (app.modele_machine() or "modèle non reconnu")).pack(anchor="w")
     titre = tk.Label(droite, bg=FOND, fg=TEXTE, font=("Segoe UI", 14, "bold"))
     titre.pack(anchor="w", pady=(10, 0))
     sous_titre = tk.Label(droite, bg=FOND, fg=GRIS, font=("Segoe UI", 9))
@@ -450,6 +455,11 @@ def ouvrir_fenetre(config, app):
 
         def fermer():
             fenetre.destroy()
+            config["a_ranger"] = False
+            app.sauvegarder_config(config)
+            if sections["barre"]["lumieres"] != lumieres_barre:
+                relancer()                  # l'image doit être redessinée avec le nouveau rangement
+                return
             envoyer("Toutes les couleurs sont appliquées.")
 
         tk.Label(
@@ -458,7 +468,7 @@ def ouvrir_fenetre(config, app):
                  "Regarde ce qui s'allume, puis clique sur la bonne section.\n"
                  "Si rien ne s'allume, clique « Rien / suivante ».\n"
                  "Chaque changement prend 2 ou 3 secondes.\n"
-                 "Après avoir changé le rangement, ferme et rouvre l'app.",
+                 "Plus vite au clavier : 1 = barre, 2 = fan, 3 = extraterrestre, 0 = rien.",
         ).pack(padx=16, pady=(14, 8))
 
         ligne = tk.Frame(fenetre, bg=FOND)
@@ -483,7 +493,49 @@ def ouvrir_fenetre(config, app):
 
         tk.Button(fenetre, text="Terminé", width=14, command=fermer).pack(pady=(10, 14))
         fenetre.protocol("WM_DELETE_WINDOW", fermer)
+        for touche, cle in (("1", "barre"), ("2", "fan"), ("3", "logo"), ("0", None)):
+            fenetre.bind(f"<KeyPress-{touche}>",
+                         lambda evenement, c=cle: None if evenement.widget is saisie else ranger(c))
+        fenetre.focus_set()
         allumer()
+
+    def relancer():
+        """Ferme et rouvre l'app (après un nouveau rangement des lumières)."""
+        if getattr(sys, "frozen", False):
+            commande = [sys.executable]
+        else:
+            commande = [sys.executable, str(Path(app.__file__).resolve())]
+        try:
+            subprocess.Popen(commande)
+        except OSError:
+            messagebox.showinfo("Alien Luminosité", "Ferme et rouvre l'app pour voir le nouveau rangement.")
+            return
+        racine.destroy()
+
+    def partager():
+        """Prépare le rangement de cette machine pour l'envoyer au projet (aide les autres)."""
+        profil = {"modele": app.modele_machine(), "zones": memoire["zones"],
+                  "sections": {cle: sections[cle]["lumieres"] for cle, _ in app.SECTIONS}}
+        texte = json.dumps(profil, ensure_ascii=False)
+        racine.clipboard_clear()
+        racine.clipboard_append(texte)
+        if messagebox.askyesno(
+                "Partager mon rangement",
+                "Le rangement de tes lumières est copié.\n\n"
+                "Veux-tu ouvrir la page du projet pour l'envoyer ? Il contient seulement le "
+                "nom du modèle et les numéros des lumières. Les prochains qui ont le même "
+                "ordinateur n'auront rien à ranger."):
+            webbrowser.open(app.DEPOT + "/issues/new?" + urllib.parse.urlencode({
+                "title": "Rangement : " + (profil["modele"] or "modèle inconnu"),
+                "body": "Rangement trouvé avec l'assistant :\n\n" + texte}))
+
+    def premiere_fois():
+        messagebox.showinfo(
+            "Nouveau modèle",
+            "Ton ordinateur n'est pas encore connu de l'app.\n\n"
+            "On va trouver tes lumières ensemble : l'app les allume une à la fois en VERT, "
+            "et tu dis ce qui s'allume. Ça se fait une seule fois.")
+        mode_test()
 
     def diagnostic():
         lignes = []
@@ -520,6 +572,8 @@ def ouvrir_fenetre(config, app):
               ).pack(side="left", padx=(0, 4))
     tk.Button(outils, text="Mode test", relief="flat", command=mode_test).pack(side="left", padx=4)
     tk.Button(outils, text="Diagnostic", relief="flat", command=diagnostic).pack(side="left", padx=4)
+    tk.Button(bas, text="Partager mon rangement (aide les autres modèles)", relief="flat",
+              command=partager).pack(anchor="w", pady=(6, 0))
 
     fichier = app.fichier_demarrage()
     au_demarrage = tk.BooleanVar(value=bool(fichier and fichier.exists()))
@@ -548,4 +602,6 @@ def ouvrir_fenetre(config, app):
     rafraichir_panneau()
     dessiner()
     surveiller_envoi()
+    if config.get("a_ranger"):
+        racine.after(400, premiere_fois)
     racine.mainloop()

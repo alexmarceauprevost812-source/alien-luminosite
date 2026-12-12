@@ -10,6 +10,21 @@ Tu cliques sur une couleur et elle s'applique. C'est tout.
 
 Testé sur un Alienware Aurora ACT1250 (Windows 11).
 
+## Installer (le plus simple)
+
+Télécharge **AlienLuminosite-Installateur.exe** dans la page [Releases](https://github.com/alexmarceauprevost812-source/alien-luminosite/releases) et double-clique dessus. Pas besoin de Python.
+
+Windows affiche « Windows a protégé votre ordinateur » parce que le programme n'est pas signé : clique **Informations complémentaires**, puis **Exécuter quand même**.
+
+## Quels ordinateurs ?
+
+Les Alienware qui ont le contrôleur de lumières AW-ELC (rapports USB de 33 octets). L'app lit le modèle et le nombre de lumières toute seule.
+
+- **Modèle connu** (dossier `profils/`) : tout est déjà rangé. Vérifié : Aurora ACT1250.
+- **Modèle inconnu** : un assistant allume les lumières une à la fois et tu dis ce qui s'allume. Ensuite, le bouton « Partager mon rangement » envoie ton rangement au projet pour aider les suivants.
+
+Les autres marques (Asus, MSI, Corsair…) ne sont pas prises en charge.
+
 ## Ce qu'il faut
 
 Seulement **Python 3**. Aucune bibliothèque à installer, aucun logiciel Dell ou

@@ -21,7 +21,7 @@ jobs:
       - name: Fabriquer le programme (.exe)
         run: |
           python -m pip install pyinstaller
-          python -m PyInstaller --noconfirm --clean --windowed --name AlienLuminosite --icon logo.ico --add-data "boitier.png;." --add-data "logo.ico;." alien_luminosite.py
+          python -m PyInstaller --noconfirm --clean --windowed --name AlienLuminosite --icon logo.ico --add-data "boitier.png;." --add-data "logo.ico;." --add-data "profils;profils" alien_luminosite.py
       - name: Vérifier que le programme démarre
         run: |
           $p = Start-Process dist\AlienLuminosite\AlienLuminosite.exe -ArgumentList "--version" -Wait -PassThru
