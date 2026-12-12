@@ -389,8 +389,11 @@ def diagnostic_console():
             print("Contrôleur Alienware AW-ELC : trouvé et ouvert.")
             print(f"Rapports HID : sortie {controleur.transport.taille_sortie} octets, "
                   f"entrée {controleur.transport.taille_entree} octets")
+            for collection in controleur.transport.collections:
+                print("  collection " + collection)
             print(f"Micrologiciel : {controleur.micrologiciel()}")
             print(f"Nombre de zones : {controleur.nombre_zones()}")
+            print(f"Façon d'envoyer qui fonctionne : {controleur.transport.methode}")
             for envoye, recu in controleur.journal:
                 print(f"  {envoye}\n    -> {recu or '(rien)'}")
     except (ErreurControleur, OSError) as erreur:

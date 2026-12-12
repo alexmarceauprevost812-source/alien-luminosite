@@ -48,6 +48,8 @@ class TransportWindows:
         self.poignee = None
         self.taille_sortie = 0
         self.taille_entree = 0
+        self.collections = []      # ce que Windows expose, pour le diagnostic
+        self.methode = None        # façon d'envoyer qui a fonctionné
 
         class GUID(ctypes.Structure):
             _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD),
@@ -89,6 +91,10 @@ class TransportWindows:
         h.HidD_SetOutputReport.restype = ctypes.c_ubyte
         h.HidD_GetInputReport.argtypes = [vp, vp, ctypes.c_ulong]
         h.HidD_GetInputReport.restype = ctypes.c_ubyte
+        h.HidD_SetFeature.argtypes = [vp, vp, ctypes.c_ulong]
+        h.HidD_SetFeature.restype = ctypes.c_ubyte
+        k.WriteFile.argtypes = [vp, vp, dw, ctypes.POINTER(dw), vp]
+        k.WriteFile.restype = bo
 
         self._ouvrir()
 
@@ -145,15 +151,34 @@ class TransportWindows:
             if self.hid.HidD_GetPreparsedData(poignee, ctypes.byref(donnees)):
                 self.hid.HidP_GetCaps(donnees, ctypes.byref(capacites))
                 self.hid.HidD_FreePreparsedData(donnees)
-            if capacites.sortie >= TAILLE and capacites.entree >= TAILLE:
+            self.collections.append(
+                "page 0x%04x usage 0x%04x : entrée %d, sortie %d, fonction %d" % (
+                    capacites.page, capacites.usage, capacites.entree,
+                    capacites.sortie, capacites.fonction))
+            if self.poignee is None and capacites.sortie >= TAILLE and capacites.entree >= TAILLE:
                 self.poignee = poignee
                 self.taille_sortie = capacites.sortie
                 self.taille_entree = capacites.entree
-                return
+                continue
             self.kernel32.CloseHandle(poignee)
+        if self.poignee is not None:
+            return
         raise ErreurControleur(
             "Contrôleur trouvé, mais impossible de l'ouvrir. "
             "Ferme AlienFX Control et Alienware Command Center, puis réessaie.")
+
+    def _ecrire(self, methode, tampon):
+        ctypes = self.ctypes
+        ctypes.set_last_error(0)
+        if methode == "rapport":
+            reussi = self.hid.HidD_SetOutputReport(self.poignee, tampon, self.taille_sortie)
+        elif methode == "ecriture":
+            ecrits = ctypes.c_ulong(0)
+            reussi = self.kernel32.WriteFile(
+                self.poignee, tampon, self.taille_sortie, ctypes.byref(ecrits), None)
+        else:
+            reussi = self.hid.HidD_SetFeature(self.poignee, tampon, self.taille_sortie)
+        return bool(reussi), ctypes.get_last_error()
 
     def echanger(self, charge, delai):
         ctypes = self.ctypes
@@ -161,9 +186,17 @@ class TransportWindows:
         sortie = ctypes.create_string_buffer(self.taille_sortie)
         decalage = self.taille_sortie - TAILLE
         ctypes.memmove(ctypes.addressof(sortie) + decalage, bytes(charge), len(charge))
-        if not self.hid.HidD_SetOutputReport(self.poignee, sortie, self.taille_sortie):
-            raise ErreurControleur(
-                "Envoi refusé par le contrôleur (erreur Windows %d)." % ctypes.get_last_error())
+        # Selon le boîtier, Windows accepte l'une ou l'autre façon d'envoyer.
+        methodes = [self.methode] if self.methode else ["rapport", "ecriture", "fonction"]
+        echecs = []
+        for methode in methodes:
+            reussi, code = self._ecrire(methode, sortie)
+            if reussi:
+                self.methode = methode
+                break
+            echecs.append("%s : erreur Windows %d" % (methode, code))
+        else:
+            raise ErreurControleur("Envoi refusé par le contrôleur (%s)." % " ; ".join(echecs))
         time.sleep(delai)
         entree = ctypes.create_string_buffer(self.taille_entree)
         if not self.hid.HidD_GetInputReport(self.poignee, entree, self.taille_entree):
